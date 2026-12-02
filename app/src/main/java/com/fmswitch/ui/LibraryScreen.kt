@@ -315,7 +315,6 @@ fun LibraryScreen(model: AppViewModel) {
 }
 
 @Composable
-@Composable
 fun FlashBackupNameDialog(
     entry: FlashImageBackup,
     onDismiss: () -> Unit,

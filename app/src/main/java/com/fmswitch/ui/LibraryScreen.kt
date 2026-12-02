@@ -300,6 +300,7 @@ fun LibraryScreen(model: AppViewModel) {
                 model.saveFlashBackupDisplayName(entry, name)
                 renamingFlashBackup = null
             },
+            mode = FlashBackupNameDialogMode.Rename,
         )
     }
     deletingFlashBackup?.let { entry ->
@@ -314,11 +315,14 @@ fun LibraryScreen(model: AppViewModel) {
     }
 }
 
+enum class FlashBackupNameDialogMode { AfterCapture, Rename }
+
 @Composable
 fun FlashBackupNameDialog(
     entry: FlashImageBackup,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
+    mode: FlashBackupNameDialogMode = FlashBackupNameDialogMode.AfterCapture,
 ) {
     val theme = LocalPhosphor.current
     var text by remember(entry.id) {
@@ -334,8 +338,20 @@ fun FlashBackupNameDialog(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            ScreenHeader("NAME BACKUP")
-            NoteText("This name is stored in metadata only; the flash file on disk is unchanged.")
+            ScreenHeader(
+                when (mode) {
+                    FlashBackupNameDialogMode.AfterCapture -> "NAME THIS BACKUP?"
+                    FlashBackupNameDialogMode.Rename -> "RENAME BACKUP"
+                },
+            )
+            NoteText(
+                when (mode) {
+                    FlashBackupNameDialogMode.AfterCapture ->
+                        "Suggested name is kept if you tap SKIP. The flash keeps going in the background."
+                    FlashBackupNameDialogMode.Rename ->
+                        "This name is stored in metadata only; the flash file on disk is unchanged."
+                },
+            )
             BasicTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -346,7 +362,10 @@ fun FlashBackupNameDialog(
                     .padding(10.dp),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PixelButton("CANCEL", modifier = Modifier.weight(1f)) { onDismiss() }
+                PixelButton(
+                    if (mode == FlashBackupNameDialogMode.AfterCapture) "SKIP" else "CANCEL",
+                    modifier = Modifier.weight(1f),
+                ) { onDismiss() }
                 PixelButton("SAVE", modifier = Modifier.weight(1f), prominent = true) { onSave(text) }
             }
         }

@@ -6,6 +6,7 @@ import android.content.Context
 import com.fmswitch.fm1kit.wl82.FlashBackupPlatform
 import com.fmswitch.fm1kit.wl82.FlashImageBackupNaming
 import com.fmswitch.fm1kit.wl82.FlashImageBackupRetention
+import com.fmswitch.fm1kit.wl82.FlashImageBackupReuse
 import com.fmswitch.fm1kit.wl82.FlashImageBackupValidation
 import com.fmswitch.fm1kit.wl82.FlashRestore
 import com.fmswitch.fm1kit.wl82.RestoreImage
@@ -191,6 +192,19 @@ class FlashImageBackupStore(context: Context) {
     }
 
     fun verified(file: File, expected: String): Boolean = FlashImageBackupValidation.matches(file, expected)
+
+    fun findReusableForFlash(
+        firmwareIdentity: String?,
+        maxAgeMs: Long = FlashImageBackupReuse.WINDOW_MS,
+    ): FlashImageBackup? {
+        if (firmwareIdentity.isNullOrBlank()) return null
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        return items.firstOrNull { entry ->
+            entry.firmwareIdentity == firmwareIdentity &&
+                entry.createdAt >= cutoff &&
+                verified(file(entry), entry.sha256)
+        }
+    }
 
     private fun exportBinName(entry: FlashImageBackup): String {
         val slug = entry.displayTitle.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').lowercase()

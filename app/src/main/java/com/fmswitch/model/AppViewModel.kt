@@ -811,10 +811,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         flashImageBackups.reload()
         flashImageBackupTick++
         appendLog("Full flash backup saved: ${entry.displayTitle}.")
-        if (entry.firmwareIdentity.isNullOrBlank()) {
-            flashBackupNamePrompt = entry
-        }
+        queueFlashBackupNamePrompt(entry)
         scan(force = true)
+    }
+
+    /** Non-blocking on the flash screen. Skipped when capture reuses a recent backup (PR #18). */
+    private fun queueFlashBackupNamePrompt(entry: FlashImageBackup) {
+        flashBackupNamePrompt = entry
     }
 
     fun dismissFlashBackupNamePrompt() {

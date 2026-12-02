@@ -19,7 +19,7 @@ import com.fmswitch.usb.Wl82AndroidUsb
 import java.io.BufferedOutputStream
 import java.io.Closeable
 
-class FlashImageBackupException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class FlashImageBackupException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 class Wl82BackupSession(private val context: Context) {
     private val manager = context.getSystemService(UsbManager::class.java)
@@ -31,6 +31,7 @@ class Wl82BackupSession(private val context: Context) {
         expectedPlatform: FlashBackupPlatform,
         onProgress: (done: Long, total: Long, label: String) -> Unit,
         obtainUsbPermission: (UsbDevice, (String) -> Unit) -> UsbDevice,
+        awaitApplicationMidi: (log: (String) -> Unit) -> Boolean,
     ): FlashImageBackup {
         Wl82ReadSafety.batteryGateMessage(context)?.let {
             throw FlashImageBackupException(it)
@@ -78,7 +79,26 @@ class Wl82BackupSession(private val context: Context) {
             }
             onProgress(total, total, "Verifying saved backup")
             connected.mutationGuard?.let { FlashMutationGuard.assertNoFlashMutations(it.recordedOpcodes) }
-            return store.publish(pending, hash, midiIdentity, platform, bootloader)
+            val entry = store.publish(pending, hash, midiIdentity, platform, bootloader)
+            Wl82ReturnToApplication.leaveRecoveryAndWaitForMidi(
+                manager = manager,
+                protocol = protocol,
+                releaseBot = {
+                    runCatching { transport?.close() }
+                    transport = null
+                    runCatching { connected.close() }
+                },
+                reopenRecovery = { recoveryDevice ->
+                    val permitted = obtainUsbPermission(recoveryDevice) { line -> onProgress(total, total, line) }
+                    val reopened = BotTransport(Wl82AndroidUsb.open(manager, permitted))
+                    val retrySession = Wl82RecoveryConnect(context, manager)
+                        .connect(reopened, readOnlyAfterLoader = true) {}
+                    retrySession.protocol to { runCatching { retrySession.close() } }
+                },
+                log = { line -> onProgress(total, total, line) },
+                awaitApplicationMidi = awaitApplicationMidi,
+            )
+            return entry
         } catch (error: ProtocolException) {
             throw FlashImageBackupException(error.message ?: "Flash backup failed", error)
         } catch (error: FlashImageBackupException) {
@@ -87,6 +107,7 @@ class Wl82BackupSession(private val context: Context) {
             throw FlashImageBackupException(error.message ?: "Flash backup failed", error)
         } finally {
             runCatching { transport?.close() }
+            transport = null
             runCatching { midiHold?.close() }
             runCatching { wake?.close() }
         }

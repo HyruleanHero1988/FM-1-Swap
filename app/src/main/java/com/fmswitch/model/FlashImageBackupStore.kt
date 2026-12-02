@@ -11,6 +11,7 @@ import com.fmswitch.fm1kit.wl82.FlashImageBackupReuse
 import com.fmswitch.fm1kit.wl82.FlashImageBackupValidation
 import com.fmswitch.fm1kit.wl82.FlashRestore
 import com.fmswitch.fm1kit.wl82.RestoreImage
+import com.fmswitch.fm1kit.wl82.Wl82ReconnectPolicy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -221,6 +222,16 @@ class FlashImageBackupStore(context: Context) {
         }
     }
 
+    fun pruneRecentDuplicates(keep: FlashImageBackup, withinMs: Long = FlashImageBackupReuse.WINDOW_MS) {
+        val identity = keep.firmwareIdentity ?: return
+        val cutoff = System.currentTimeMillis() - withinMs
+        items.filter { entry ->
+            entry.id != keep.id &&
+                !entry.favorite &&
+                entry.firmwareIdentity == identity &&
+                entry.createdAt >= cutoff
+        }.forEach { delete(it) }
+    }
     private fun exportBinName(entry: FlashImageBackup): String {
         val slug = entry.displayTitle.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').lowercase()
         val prefix = if (slug.isEmpty()) "" else "$slug-"

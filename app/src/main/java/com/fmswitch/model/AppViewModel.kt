@@ -66,7 +66,12 @@ import com.fmswitch.emu.EmulatorClock
 import com.fmswitch.emu.Fm1Engine
 import com.fmswitch.midi.AndroidMidiTransport
 import com.fmswitch.usb.UsbPermissionBroker
+import com.fmswitch.usb.Wl82AndroidMidi
+import com.fmswitch.usb.Wl82AndroidUsb
+import com.fmswitch.fm1kit.wl82.Wl82ReconnectPolicy
 import android.hardware.usb.UsbDevice
+import android.os.SystemClock
+import kotlinx.coroutines.runBlocking
 import com.fmswitch.icon.AppIconApplier
 import com.fmswitch.theme.PhosphorTheme
 import com.fmswitch.update.AppRelease
@@ -158,6 +163,8 @@ data class FlashJob(
     /** User chose to continue after a failed mandatory full-flash snapshot. */
     val skipFlashImageBackup: Boolean = false,
     val flashImageBackupFailed: Boolean = false,
+    /** Identity when the flash sequence started (for reusing a recent 1 MiB snapshot on retry). */
+    val deviceIdentityAtStart: String? = null,
 )
 
 sealed class VoiceRestore {
@@ -678,6 +685,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             confirmsSwitchingFirmware = confirmsSwitchingFirmware || autoBackup,
             confirmsSameIdentity = confirmsSameIdentity,
             fromLabels = flashFromLabels(running, steps),
+            deviceIdentityAtStart = identity?.text,
         )
         viewModelScope.launch {
             runFlash(0)
@@ -687,7 +695,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeFlash() {
         val current = job ?: return
         if (current.phase.isRunning) return
-        job = current.copy(phase = FlashPhase.Preparing)
+        val reuse = current.deviceIdentityAtStart?.let { flashImageBackups.findReusableForFlash(it) }
+        job = current.copy(
+            phase = FlashPhase.Preparing,
+            skipFlashImageBackup = current.skipFlashImageBackup || reuse != null,
+        )
+        if (reuse != null) {
+            appendLog("Reusing full flash backup ${reuse.displayTitle}; skipping another 1 MiB read.")
+        }
         viewModelScope.launch {
             releaseHeld()
             runFlash(current.index)
@@ -706,6 +721,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (!current.skipFlashImageBackup) {
                 try {
                     captureFlashImageBackup()
+                } catch (error: FlashImageBackupReconnectException) {
+                    appendLog("✕ ${error.message}")
+                    job = job?.copy(
+                        phase = FlashPhase.Failed(
+                            error.message ?: "Full flash backup saved; FM-1 did not return to USB-MIDI",
+                            canResume = true,
+                        ),
+                        skipFlashImageBackup = true,
+                    )
+                    return
                 } catch (error: FlashImageBackupException) {
                     appendLog("✕ ${error.message}")
                     job = job?.copy(
@@ -717,12 +742,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     return
                 }
+            } else {
+                try {
+                    ensureApplicationAfterRecovery(::appendLog)
+                } catch (error: FlashImageBackupReconnectException) {
+                    appendLog("✕ ${error.message}")
+                    job = job?.copy(
+                        phase = FlashPhase.Failed(error.message!!, canResume = true),
+                    )
+                    return
+                }
             }
             try {
+                ensureIdentityForPresetBackup()
                 captureBackup()
             } catch (error: Exception) {
                 appendLog("✕ ${error.userMessage()}")
-                job = job?.copy(phase = FlashPhase.Failed(error.userMessage(), canResume = false))
+                val reuseIdentity = job?.deviceIdentityAtStart
+                val hasRecentFlashBackup = reuseIdentity?.let {
+                    flashImageBackups.findReusableForFlash(it) != null
+                } == true
+                job = job?.copy(
+                    phase = FlashPhase.Failed(
+                        if (hasRecentFlashBackup) {
+                            "Backup saved. Power-cycle the FM-1 and tap TRY AGAIN"
+                        } else {
+                            error.userMessage()
+                        },
+                        canResume = hasRecentFlashBackup,
+                    ),
+                    skipFlashImageBackup = hasRecentFlashBackup || job?.skipFlashImageBackup == true,
+                )
                 return
             }
         }
@@ -801,6 +851,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         releaseHeld()
+        val skipping = job?.skipFlashImageBackup == true
+        val reuseIdentity = job?.deviceIdentityAtStart ?: current.text
+        val reusable = if (skipping) flashImageBackups.findReusableForFlash(reuseIdentity) else null
+        if (reusable != null) {
+            appendLog("Reusing recent full flash backup ${reusable.displayTitle} (no second 1 MiB read).")
+            reusable.bootloaderSummary?.let { lastBootloaderSummary = it }
+            withContext(Dispatchers.IO) { ensureApplicationAfterRecovery(::appendLog) }
+            return
+        }
         val expected = when (effectiveDeviceFamily) {
             DeviceFamilyKind.FM1 -> FlashBackupPlatform.FM1
             DeviceFamilyKind.SMK37 -> FlashBackupPlatform.SMK37
@@ -808,6 +867,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         job = job?.copy(phase = FlashPhase.BackingUp(0, FlashRestore.FLASH_SIZE))
         appendLog("Reading the full 1 MiB firmware flash twice (bootloader-safe snapshot). The device will restart into recovery.")
+        val awaitMidi: ((String) -> Unit) -> Boolean = { log ->
+            runBlocking { awaitApplicationMidiAfterBackup(log) }
+        }
         val session = Wl82BackupSession(getApplication())
         val entry = withContext(Dispatchers.IO) {
             session.capture(
@@ -820,12 +882,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             job = job?.copy(phase = FlashPhase.BackingUp(done.toInt(), total.toInt()))
                         }
                         if (total > 0 && done % 65536 == 0L) appendLog("… $label ${(100 * done / total).toInt()}%")
+                        else if (total > 0 && done >= total) appendLog("… $label")
                     }
                 },
                 obtainUsbPermission = ::obtainRecoveryUsbPermission,
+                awaitApplicationMidi = awaitMidi,
             )
         }
         settings.flashBackupKeepCount.takeIf { it > 0 }?.let { flashImageBackups.enforceKeepLimit(it) }
+        flashImageBackups.pruneRecentDuplicates(entry)
         flashImageBackups.reload()
         flashImageBackupTick++
         entry.bootloaderSummary?.let { summary ->
@@ -834,7 +899,70 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         appendLog("Full flash backup saved: ${entry.displayTitle}.")
         queueFlashBackupNamePrompt(entry)
-        scan(force = true)
+    }
+
+    private suspend fun ensureApplicationAfterRecovery(log: (String) -> Unit) {
+        val app = getApplication<Application>()
+        val manager = usbManager()
+        val awaitMidi: ((String) -> Unit) -> Boolean = { line ->
+            runBlocking { awaitApplicationMidiAfterBackup(line) }
+        }
+        withContext(Dispatchers.IO) {
+            Wl82RecoveryExitOnly.leaveRecoveryIfPresent(
+                context = app,
+                manager = manager,
+                obtainUsbPermission = { device, lines -> obtainRecoveryUsbPermission(device, lines) },
+                log = log,
+                awaitApplicationMidi = awaitMidi,
+            )
+        }
+    }
+
+    private suspend fun awaitApplicationMidiAfterBackup(log: (String) -> Unit): Boolean {
+        val app = getApplication<Application>()
+        val manager = usbManager()
+        val deadline = SystemClock.elapsedRealtime() + Wl82ReconnectPolicy.DEFAULT_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val recoveryCount = Wl82AndroidUsb.recoveryDevices(manager).size
+            val midiHint = Wl82AndroidMidi.queryIdentity(app)
+            log("Application reconnect: recoveryDevices=$recoveryCount midiProbe=${midiHint ?: "none"}")
+            if (Wl82ReconnectPolicy.midiReady(midiIdentityPresent = midiHint != null, recoveryDeviceCount = recoveryCount)) {
+                if (reconnectMidiDuringFlash(log)) return true
+            }
+            if (midiHint != null && recoveryCount == 0) {
+                if (reconnectMidiDuringFlash(log)) return true
+            }
+            delay(500)
+        }
+        return reconnectMidiDuringFlash(log)
+    }
+
+    private suspend fun reconnectMidiDuringFlash(log: (String) -> Unit): Boolean =
+        withContext(Dispatchers.Default) {
+            releaseHeld()
+            ignorePortChangesUntil = System.currentTimeMillis() + 2_000
+            val found = updater.find()
+            if (found != null && !found.identity.isLoader) {
+                identity = found.identity
+                held = found
+                syncUpdaterDeviceLabel()
+                log("Application reconnect: held ${found.identity.text}")
+                true
+            } else {
+                runCatching { found?.connection?.close() }
+                log("Application reconnect: no application MIDI device yet")
+                false
+            }
+        }
+
+    private suspend fun ensureIdentityForPresetBackup() {
+        if (identity != null && identity?.isLoader != true) return
+        val deadline = SystemClock.elapsedRealtime() + Wl82ReconnectPolicy.DEFAULT_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (reconnectMidiDuringFlash(::appendLog)) return
+            delay(500)
+        }
+        deviceNotFound()
     }
 
     /** Non-blocking on the flash screen. Skipped when capture reuses a recent backup (PR #18). */

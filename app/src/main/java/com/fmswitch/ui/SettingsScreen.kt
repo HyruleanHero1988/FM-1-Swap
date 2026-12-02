@@ -72,7 +72,7 @@ fun SettingsScreen(model: AppViewModel) {
         model.lastBootloaderSummary?.let { summary ->
             PixelPanel(title = "BOOTLOADER (LAST READ)") {
                 MonoText(summary, size = 14)
-                NoteText("From the most recent 1 MiB snapshot or USB diagnostics read.", size = 13)
+                NoteText("From the most recent 1 MiB snapshot or USB diagnostics read.")
             }
         }
         PixelPanel(title = "FULL FLASH BACKUPS") {

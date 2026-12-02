@@ -68,6 +68,7 @@ import com.fmswitch.midi.AndroidMidiTransport
 import com.fmswitch.usb.UsbPermissionBroker
 import com.fmswitch.usb.Wl82AndroidMidi
 import com.fmswitch.usb.Wl82AndroidUsb
+import com.fmswitch.fm1kit.wl82.OtaReadinessPolicy
 import com.fmswitch.fm1kit.wl82.Wl82ReconnectPolicy
 import android.hardware.usb.UsbDevice
 import android.os.SystemClock
@@ -717,10 +718,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun runFlash(startIndex: Int) {
         val current = job ?: return
+        var recoveryHandoffForOta = false
         if (startIndex == 0) {
             if (!current.skipFlashImageBackup) {
                 try {
                     captureFlashImageBackup()
+                    recoveryHandoffForOta = true
                 } catch (error: FlashImageBackupReconnectException) {
                     appendLog("✕ ${error.message}")
                     job = job?.copy(
@@ -742,9 +745,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     return
                 }
-            } else {
+            } else if (
+                current.deviceIdentityAtStart != null &&
+                flashImageBackups.findReusableForFlash(current.deviceIdentityAtStart) != null
+            ) {
                 try {
                     ensureApplicationAfterRecovery(::appendLog)
+                    recoveryHandoffForOta = true
                 } catch (error: FlashImageBackupReconnectException) {
                     appendLog("✕ ${error.message}")
                     job = job?.copy(
@@ -775,6 +782,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 return
             }
+            if (recoveryHandoffForOta) {
+                awaitFirmwareMidiReadyForOta(::appendLog)
+            }
         }
         releaseHeld()
         ignorePortChangesUntil = System.currentTimeMillis() + 2_000
@@ -794,12 +804,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val package_ = withContext(Dispatchers.IO) { library.loadPackage(item) }
                 simulated?.prepare(package_)
                 val isLoaderRunning = identity?.isLoader == true
-                val installed = withContext(Dispatchers.Default) {
-                    if (isLoaderRunning) {
-                        updater.resume(package_) { applyEvent(it) }
-                    } else {
-                        updater.install(package_, options) { applyEvent(it) }
+                var otaRetried = false
+                val installed = run {
+                    while (true) {
+                        try {
+                            return@run withContext(Dispatchers.Default) {
+                                if (isLoaderRunning) {
+                                    updater.resume(package_) { applyEvent(it) }
+                                } else {
+                                    updater.install(package_, options) { applyEvent(it) }
+                                }
+                            }
+                        } catch (error: Exception) {
+                            if (
+                                !otaRetried &&
+                                recoveryHandoffForOta &&
+                                isOtaStagingHandoffFailure(error)
+                            ) {
+                                otaRetried = true
+                                appendLog("OTA: staging handoff failed; reopening MIDI and retrying once.")
+                                awaitFirmwareMidiReadyForOta(::appendLog)
+                            } else {
+                                throw error
+                            }
+                        }
                     }
+                    @Suppress("UNREACHABLE_CODE")
+                    throw IllegalStateException("unreachable")
                 }
                 identity = installed
                 history.record(item)
@@ -968,6 +999,57 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Non-blocking on the flash screen. Skipped when capture reuses a recent backup (PR #18). */
     private fun queueFlashBackupNamePrompt(entry: FlashImageBackup) {
         flashBackupNamePrompt = entry
+    }
+
+    private suspend fun awaitFirmwareMidiReadyForOta(log: (String) -> Unit) {
+        releaseHeld()
+        (transport as? com.fmswitch.midi.AndroidMidiTransport)?.closeAllOpenConnections()
+        val settleStart = SystemClock.elapsedRealtime()
+        log("OTA prep: post-recovery settle ${OtaReadinessPolicy.SETTLE_MS}ms (fresh MIDI port)")
+        delay(OtaReadinessPolicy.SETTLE_MS)
+        log("OTA prep: settle done (+${SystemClock.elapsedRealtime() - settleStart}ms)")
+        val deadline = SystemClock.elapsedRealtime() + OtaReadinessPolicy.PROBE_TIMEOUT_MS
+        var goodProbes = 0
+        var attempt = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
+            attempt++
+            val probeStart = SystemClock.elapsedRealtime()
+            val probe = withContext(Dispatchers.Default) {
+                releaseHeld()
+                (transport as? com.fmswitch.midi.AndroidMidiTransport)?.closeAllOpenConnections()
+                val found = updater.find({ identity -> !identity.isLoader })
+                if (found != null) {
+                    val text = found.identity.text
+                    found.connection.close()
+                    text
+                } else {
+                    null
+                }
+            }
+            val elapsed = SystemClock.elapsedRealtime() - probeStart
+            if (probe != null) {
+                goodProbes++
+                log("OTA prep: identity probe #$attempt ok (+${elapsed}ms) $probe (good=$goodProbes)")
+                if (goodProbes >= OtaReadinessPolicy.MIN_GOOD_PROBES) {
+                    log(
+                        "OTA prep: MIDI ready for upgrade after ${SystemClock.elapsedRealtime() - settleStart}ms total",
+                    )
+                    return
+                }
+            } else {
+                goodProbes = 0
+                log("OTA prep: identity probe #$attempt no answer (+${elapsed}ms)")
+            }
+            delay(OtaReadinessPolicy.PROBE_INTERVAL_MS)
+        }
+        deviceNotFound()
+    }
+
+    private fun isOtaStagingHandoffFailure(error: Exception): Boolean = when (error) {
+        is FM1UpdateError.Disconnected -> error.phase == FM1UpdateError.Phase.STAGING
+        is FM1UpdateError.Stalled -> error.phase == FM1UpdateError.Phase.STAGING
+        is FM1UpdateError.UnexpectedFinish -> error.phase == FM1UpdateError.Phase.STAGING
+        else -> false
     }
 
     fun dismissFlashBackupNamePrompt() {

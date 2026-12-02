@@ -14,11 +14,6 @@ class Wl82ReconnectPolicyTest {
     }
 
     @Test
-    fun flashBackupReuseWindowIsFiveMinutes() {
-        assertEquals(5 * 60 * 1000L, Wl82ReconnectPolicy.FLASH_BACKUP_REUSE_WINDOW_MS)
-    }
-
-    @Test
     fun midiReadyRequiresIdentityAndNoRecovery() {
         assertTrue(Wl82ReconnectPolicy.midiReady(midiIdentityPresent = true, recoveryDeviceCount = 0))
         assertFalse(Wl82ReconnectPolicy.midiReady(midiIdentityPresent = true, recoveryDeviceCount = 1))

@@ -11,7 +11,6 @@ import com.fmswitch.fm1kit.wl82.FlashImageBackupReuse
 import com.fmswitch.fm1kit.wl82.FlashImageBackupValidation
 import com.fmswitch.fm1kit.wl82.FlashRestore
 import com.fmswitch.fm1kit.wl82.RestoreImage
-import com.fmswitch.fm1kit.wl82.Wl82ReconnectPolicy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json

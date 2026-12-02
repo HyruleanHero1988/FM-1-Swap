@@ -324,6 +324,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var flashBackupNamePrompt by mutableStateOf<FlashImageBackup?>(null)
     var usbDiagnostics by mutableStateOf<UsbDiagnosticsState>(UsbDiagnosticsState.Hidden)
     var lastBootloaderSummary by mutableStateOf<String?>(null)
+    var setupBuildVersionTapCount by mutableIntStateOf(0)
+        private set
     var pendingUsbPermission by mutableStateOf<android.hardware.usb.UsbDevice?>(null)
     var log by mutableStateOf<List<String>>(emptyList())
         private set
@@ -854,8 +856,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         flashImageBackupTick++
     }
 
+    fun onSetupBuildVersionTap() {
+        if (usbDiagnostics.isRunning || job?.phase?.isRunning == true) return
+        val (next, open) = UsbDiagnosticsUnlock.registerTap(setupBuildVersionTapCount)
+        setupBuildVersionTapCount = next
+        if (open) openUsbDiagnostics()
+    }
+
     fun openUsbDiagnostics() {
         if (usbDiagnostics.isRunning || job?.phase?.isRunning == true) return
+        setupBuildVersionTapCount = 0
         usbDiagnostics = UsbDiagnosticsState.Open
     }
 

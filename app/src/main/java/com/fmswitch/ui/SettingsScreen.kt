@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,10 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -324,18 +321,15 @@ fun SettingsScreen(model: AppViewModel) {
             }
         }
         PixelPanel(title = "BUILD") {
-            var buildTaps by remember { mutableIntStateOf(0) }
-            MonoText(
-                "FM-1 SWAP  ${BuildConfig.VERSION_NAME}",
-                size = 14,
-                modifier = Modifier.clickable {
-                    buildTaps++
-                    if (buildTaps >= 7) {
-                        buildTaps = 0
-                        model.openUsbDiagnostics()
-                    }
-                },
-            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { model.onSetupBuildVersionTap() },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                MonoText("FM-1 SWAP  ${BuildConfig.VERSION_NAME}", size = 14)
+            }
             BasicText(
                 "▸ TIP ON KO-FI",
                 style = pixelText(11.sp, bold = true, color = theme.bright),

@@ -315,6 +315,7 @@ fun LibraryScreen(model: AppViewModel) {
 }
 
 @Composable
+@Composable
 fun FlashBackupNameDialog(
     entry: FlashImageBackup,
     onDismiss: () -> Unit,
@@ -336,16 +337,15 @@ fun FlashBackupNameDialog(
         ) {
             ScreenHeader("NAME BACKUP")
             NoteText("This name is stored in metadata only; the flash file on disk is unchanged.")
-            PixelBox {
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    textStyle = monoText(16, theme.bright),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                )
-            }
+            BasicTextField(
+                value = text,
+                onValueChange = { text = it },
+                textStyle = monoText(14.sp, theme.bright),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(theme.surface)
+                    .padding(10.dp),
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PixelButton("CANCEL", modifier = Modifier.weight(1f)) { onDismiss() }
                 PixelButton("SAVE", modifier = Modifier.weight(1f), prominent = true) { onSave(text) }

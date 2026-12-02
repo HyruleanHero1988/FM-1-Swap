@@ -12,3 +12,7 @@ Included logic:
 - Bundled `loaderblobs/usb/wl82loader.bin` from the same project
 
 FM-1 Swap integrates this into its existing flash flow and SMK/FM-1 UI; it does not ship the standalone backup app's Material themes or diagnostics UI.
+
+## m-bootloader detection (MIT)
+
+`BootloaderAnalysis.kt` adapts BANKCB / `AC79BLID` parsing from [m-flasher](https://github.com/jvitkauskas/m-flasher) by jvitkauskas, used under the [MIT License](https://github.com/jvitkauskas/m-flasher/blob/main/LICENSE). Read-only analysis only; no flasher UI or write path is included.

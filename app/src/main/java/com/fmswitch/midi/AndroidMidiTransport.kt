@@ -96,6 +96,14 @@ class AndroidMidiTransport(context: Context) : MidiTransport {
 
     fun claimedDeviceIds(): Set<Int> = synchronized(openById) { openById.keys.toSet() }
 
+    /** Close cached connections so the next OTA step opens the post-reboot USB-MIDI port fresh. */
+    fun closeAllOpenConnections() {
+        synchronized(openById) {
+            openById.values.toList().forEach { runCatching { it.close() } }
+            openById.clear()
+        }
+    }
+
     override fun changes(onChange: () -> Unit): AutoCloseable {
         synchronized(observers) { observers.add(onChange) }
         return AutoCloseable { synchronized(observers) { observers.remove(onChange) } }

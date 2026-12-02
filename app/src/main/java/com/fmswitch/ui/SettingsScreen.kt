@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -65,6 +66,12 @@ fun SettingsScreen(model: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         ScreenHeader("SETUP")
+        model.lastBootloaderSummary?.let { summary ->
+            PixelPanel(title = "BOOTLOADER (LAST READ)") {
+                MonoText(summary, size = 14)
+                NoteText("From the most recent 1 MiB snapshot or USB diagnostics read.")
+            }
+        }
         PixelPanel(title = "FULL FLASH BACKUPS") {
             NoteText(
                 "Older snapshots beyond the limit are removed automatically. Choose KEEP ALL to never delete. Starred backups are always kept.",
@@ -314,7 +321,15 @@ fun SettingsScreen(model: AppViewModel) {
             }
         }
         PixelPanel(title = "BUILD") {
-            MonoText("FM-1 SWAP  ${BuildConfig.VERSION_NAME}", size = 14)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { model.onSetupBuildVersionTap() },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                MonoText("FM-1 SWAP  ${BuildConfig.VERSION_NAME}", size = 14)
+            }
             BasicText(
                 "▸ TIP ON KO-FI",
                 style = pixelText(11.sp, bold = true, color = theme.bright),

@@ -111,6 +111,17 @@ fun RootScreen(model: AppViewModel) {
                     FlashScreen(model)
                 }
             }
+            if (model.usbDiagnostics !is com.fmswitch.model.UsbDiagnosticsState.Hidden) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(theme.background)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.navigationBars),
+                ) {
+                    UsbDiagnosticsScreen(model)
+                }
+            }
             if (model.needsSafetyNotice) {
                 Box(
                     Modifier

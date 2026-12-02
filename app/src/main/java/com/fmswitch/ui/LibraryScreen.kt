@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Row
@@ -213,6 +214,7 @@ fun LibraryScreen(model: AppViewModel) {
                             BasicText(entry.displayTitle.uppercase(), style = pixelText(12.sp, bold = true, color = theme.bright))
                         }
                         MonoText("${entry.platformKind.label}  ·  ${entry.sha256.take(12)}…", size = 12, dim = true)
+                        entry.bootloaderSummary?.let { MonoText(it, size = 12, dim = true) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PixelButton(
                                 if (entry.favorite) "STARRED" else "STAR",

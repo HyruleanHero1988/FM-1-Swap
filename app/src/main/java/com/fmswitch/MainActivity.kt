@@ -15,10 +15,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.fmswitch.model.AppViewModel
 import com.fmswitch.ui.RootScreen
+import com.fmswitch.usb.Wl82AndroidUsb
 
 class MainActivity : ComponentActivity() {
     private val model: AppViewModel by viewModels()
@@ -26,8 +28,22 @@ class MainActivity : ComponentActivity() {
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != usbPermissionAction) return
-            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            model.onUsbPermissionResult(granted)
+            val manager = getSystemService(UsbManager::class.java) ?: return
+            val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            }
+            val extraGranted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            val granted = when {
+                device != null -> manager.hasPermission(device)
+                else -> {
+                    val recoveryGranted = Wl82AndroidUsb.recoveryDevices(manager).any { manager.hasPermission(it) }
+                    extraGranted || recoveryGranted
+                }
+            }
+            model.onUsbPermissionBroadcast(extraGranted, device, granted)
         }
     }
 
@@ -35,7 +51,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         leaveUsbDeviceClosed(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(usbReceiver, IntentFilter(usbPermissionAction), RECEIVER_NOT_EXPORTED)
+            ContextCompat.registerReceiver(
+                this,
+                usbReceiver,
+                IntentFilter(usbPermissionAction),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
         } else {
             @Suppress("DEPRECATION")
             registerReceiver(usbReceiver, IntentFilter(usbPermissionAction))
@@ -65,9 +86,22 @@ class MainActivity : ComponentActivity() {
 
     fun requestUsbPermission(device: UsbDevice) {
         val manager = getSystemService(UsbManager::class.java) ?: return
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-        val intent = PendingIntent.getBroadcast(this, 0, Intent(usbPermissionAction).setPackage(packageName), flags)
-        manager.requestPermission(device, intent)
+        val resolved = Wl82AndroidUsb.resolveRecoveryDevice(manager, device.vendorId, device.productId) ?: device
+        val before = manager.hasPermission(resolved)
+        android.util.Log.i("UsbPermission", "requestUsbPermission ${resolved.deviceName} hasPermission(before)=$before")
+        if (before) {
+            model.onUsbPermissionBroadcast(extraGranted = true, device = resolved, granted = true)
+            return
+        }
+        val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val permissionIntent = Intent(usbPermissionAction).setPackage(packageName)
+        val pending = PendingIntent.getBroadcast(
+            this,
+            resolved.deviceId,
+            permissionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or mutable,
+        )
+        manager.requestPermission(resolved, pending)
     }
 
     override fun onNewIntent(intent: Intent) {

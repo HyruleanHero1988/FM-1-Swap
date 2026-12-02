@@ -34,6 +34,6 @@ object Fm1BootloaderMidi {
 
     /** Sends one fresh SysEx message; a failed send is never retried or broadcast to another device. */
     fun send(receiver: (ByteArray) -> Unit) {
-        receiver(byteArrayOf(0xf0.toByte(), 0x22, 0x24, 0x35, 0x7d, 0xf7.toByte()))
+        receiver(Wl82RecoveryEntry.SYSEX_BYTES)
     }
 }

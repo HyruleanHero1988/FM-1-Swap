@@ -65,6 +65,14 @@ import com.fmswitch.fm1kit.wl82.FlashRestore
 import com.fmswitch.emu.EmulatorClock
 import com.fmswitch.emu.Fm1Engine
 import com.fmswitch.midi.AndroidMidiTransport
+import com.fmswitch.usb.UsbPermissionBroker
+import com.fmswitch.usb.Wl82AndroidMidi
+import com.fmswitch.usb.Wl82AndroidUsb
+import com.fmswitch.fm1kit.wl82.OtaReadinessPolicy
+import com.fmswitch.fm1kit.wl82.Wl82ReconnectPolicy
+import android.hardware.usb.UsbDevice
+import android.os.SystemClock
+import kotlinx.coroutines.runBlocking
 import com.fmswitch.icon.AppIconApplier
 import com.fmswitch.theme.PhosphorTheme
 import com.fmswitch.update.AppRelease
@@ -156,6 +164,8 @@ data class FlashJob(
     /** User chose to continue after a failed mandatory full-flash snapshot. */
     val skipFlashImageBackup: Boolean = false,
     val flashImageBackupFailed: Boolean = false,
+    /** Identity when the flash sequence started (for reusing a recent 1 MiB snapshot on retry). */
+    val deviceIdentityAtStart: String? = null,
 )
 
 sealed class VoiceRestore {
@@ -164,6 +174,15 @@ sealed class VoiceRestore {
     data object Succeeded : VoiceRestore()
     data class Failed(val message: String) : VoiceRestore()
     val isRunning: Boolean get() = this is Writing
+}
+
+sealed class UsbDiagnosticsState {
+    data object Hidden : UsbDiagnosticsState()
+    data object Open : UsbDiagnosticsState()
+    data class Running(val lines: List<String> = emptyList()) : UsbDiagnosticsState()
+    data class Finished(val lines: List<String>, val bootloaderSummary: String?) : UsbDiagnosticsState()
+    data class Failed(val message: String, val lines: List<String>) : UsbDiagnosticsState()
+    val isRunning: Boolean get() = this is Running
 }
 
 sealed class BackupRestore {
@@ -313,6 +332,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var backupTick by mutableIntStateOf(0)
     var flashImageBackupTick by mutableIntStateOf(0)
     var flashBackupNamePrompt by mutableStateOf<FlashImageBackup?>(null)
+    var usbDiagnostics by mutableStateOf<UsbDiagnosticsState>(UsbDiagnosticsState.Hidden)
+    var lastBootloaderSummary by mutableStateOf<String?>(null)
+    var setupBuildVersionTapCount by mutableIntStateOf(0)
+        private set
     var pendingUsbPermission by mutableStateOf<android.hardware.usb.UsbDevice?>(null)
     var log by mutableStateOf<List<String>>(emptyList())
         private set
@@ -363,7 +386,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun theme(dark: Boolean): PhosphorTheme = settings.theme(dark).also { themeTick }
-    val isWriting: Boolean get() = job?.phase?.isRunning == true || voiceRestore.isRunning || backupRestore.isRunning
+    val isWriting: Boolean get() =
+        job?.phase?.isRunning == true || voiceRestore.isRunning || backupRestore.isRunning || usbDiagnostics.isRunning
     val needsSafetyNotice: Boolean get() = settings.acknowledgedNoticeVersion < SafetyNotice.VERSION
 
     private var transport: MidiTransport = UnavailableTransport
@@ -376,6 +400,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var backupRestoreSeq = 0
     private var backupProbeSeq = 0
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val usbPermissionBroker = UsbPermissionBroker({ usbManager() }, mainHandler)
     var simulated: SimulatedFM1? = null
         private set
 
@@ -384,6 +409,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         configureTransport()
         restoreAppUpdate()
         refreshAppUpdate()
+        lastBootloaderSummary = flashImageBackups.items.firstOrNull()?.bootloaderSummary
     }
 
     fun bumpTheme() {
@@ -660,6 +686,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             confirmsSwitchingFirmware = confirmsSwitchingFirmware || autoBackup,
             confirmsSameIdentity = confirmsSameIdentity,
             fromLabels = flashFromLabels(running, steps),
+            deviceIdentityAtStart = identity?.text,
         )
         viewModelScope.launch {
             runFlash(0)
@@ -669,7 +696,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeFlash() {
         val current = job ?: return
         if (current.phase.isRunning) return
-        job = current.copy(phase = FlashPhase.Preparing)
+        val reuse = current.deviceIdentityAtStart?.let { flashImageBackups.findReusableForFlash(it) }
+        job = current.copy(
+            phase = FlashPhase.Preparing,
+            skipFlashImageBackup = current.skipFlashImageBackup || reuse != null,
+        )
+        if (reuse != null) {
+            appendLog("Reusing full flash backup ${reuse.displayTitle}; skipping another 1 MiB read.")
+            flashBackupNamePrompt = null
+        }
         viewModelScope.launch {
             releaseHeld()
             runFlash(current.index)
@@ -684,10 +719,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun runFlash(startIndex: Int) {
         val current = job ?: return
+        var recoveryHandoffForOta = false
         if (startIndex == 0) {
             if (!current.skipFlashImageBackup) {
                 try {
                     captureFlashImageBackup()
+                    recoveryHandoffForOta = true
+                } catch (error: FlashImageBackupReconnectException) {
+                    appendLog("✕ ${error.message}")
+                    job = job?.copy(
+                        phase = FlashPhase.Failed(
+                            error.message ?: "Full flash backup saved; FM-1 did not return to USB-MIDI",
+                            canResume = true,
+                        ),
+                        skipFlashImageBackup = true,
+                    )
+                    return
                 } catch (error: FlashImageBackupException) {
                     appendLog("✕ ${error.message}")
                     job = job?.copy(
@@ -699,13 +746,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     return
                 }
+            } else if (
+                current.deviceIdentityAtStart != null &&
+                flashImageBackups.findReusableForFlash(current.deviceIdentityAtStart) != null
+            ) {
+                try {
+                    ensureApplicationAfterRecovery(::appendLog)
+                    recoveryHandoffForOta = true
+                } catch (error: FlashImageBackupReconnectException) {
+                    appendLog("✕ ${error.message}")
+                    job = job?.copy(
+                        phase = FlashPhase.Failed(error.message!!, canResume = true),
+                    )
+                    return
+                }
             }
             try {
+                ensureIdentityForPresetBackup()
                 captureBackup()
             } catch (error: Exception) {
                 appendLog("✕ ${error.userMessage()}")
-                job = job?.copy(phase = FlashPhase.Failed(error.userMessage(), canResume = false))
+                val reuseIdentity = job?.deviceIdentityAtStart
+                val hasRecentFlashBackup = reuseIdentity?.let {
+                    flashImageBackups.findReusableForFlash(it) != null
+                } == true
+                job = job?.copy(
+                    phase = FlashPhase.Failed(
+                        if (hasRecentFlashBackup) {
+                            "Backup saved. Power-cycle the FM-1 and tap TRY AGAIN"
+                        } else {
+                            error.userMessage()
+                        },
+                        canResume = hasRecentFlashBackup,
+                    ),
+                    skipFlashImageBackup = hasRecentFlashBackup || job?.skipFlashImageBackup == true,
+                )
                 return
+            }
+            if (recoveryHandoffForOta) {
+                awaitFirmwareMidiReadyForOta(::appendLog)
             }
         }
         releaseHeld()
@@ -726,12 +805,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val package_ = withContext(Dispatchers.IO) { library.loadPackage(item) }
                 simulated?.prepare(package_)
                 val isLoaderRunning = identity?.isLoader == true
-                val installed = withContext(Dispatchers.Default) {
-                    if (isLoaderRunning) {
-                        updater.resume(package_) { applyEvent(it) }
-                    } else {
-                        updater.install(package_, options) { applyEvent(it) }
+                var otaRetried = false
+                val installed = run {
+                    while (true) {
+                        try {
+                            return@run withContext(Dispatchers.Default) {
+                                if (isLoaderRunning) {
+                                    updater.resume(package_) { applyEvent(it) }
+                                } else {
+                                    updater.install(package_, options) { applyEvent(it) }
+                                }
+                            }
+                        } catch (error: Exception) {
+                            if (
+                                !otaRetried &&
+                                recoveryHandoffForOta &&
+                                isOtaStagingHandoffFailure(error)
+                            ) {
+                                otaRetried = true
+                                appendLog("OTA: staging handoff failed; reopening MIDI and retrying once.")
+                                awaitFirmwareMidiReadyForOta(::appendLog)
+                            } else {
+                                throw error
+                            }
+                        }
                     }
+                    @Suppress("UNREACHABLE_CODE")
+                    throw IllegalStateException("unreachable")
                 }
                 identity = installed
                 history.record(item)
@@ -763,13 +863,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         flashImageBackups.exportZip(entry, destination)
     }
 
-    fun onUsbPermissionResult(granted: Boolean) {
-        usbPermissionWait?.invoke(granted)
-        usbPermissionWait = null
-        pendingUsbPermission = null
+    fun onUsbPermissionBroadcast(extraGranted: Boolean, device: UsbDevice?, granted: Boolean) {
+        android.util.Log.i(
+            "UsbPermission",
+            "onUsbPermissionBroadcast extraGranted=$extraGranted granted=$granted device=${device?.deviceName}",
+        )
+        usbPermissionBroker.onPermissionBroadcast(extraGranted, device)
+        if (granted) pendingUsbPermission = null
     }
 
-    private var usbPermissionWait: ((Boolean) -> Unit)? = null
+    private fun obtainRecoveryUsbPermission(device: UsbDevice, log: (String) -> Unit): UsbDevice =
+        usbPermissionBroker.awaitRecoveryPermission(device, log) { pending -> pendingUsbPermission = pending }
 
     private suspend fun captureFlashImageBackup() {
         val current = identity
@@ -779,6 +883,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         releaseHeld()
+        val skipping = job?.skipFlashImageBackup == true
+        val reuseIdentity = job?.deviceIdentityAtStart ?: current.text
+        val reusable = if (skipping) flashImageBackups.findReusableForFlash(reuseIdentity) else null
+        if (reusable != null) {
+            appendLog("Reusing recent full flash backup ${reusable.displayTitle} (no second 1 MiB read).")
+            flashBackupNamePrompt = null
+            reusable.bootloaderSummary?.let { lastBootloaderSummary = it }
+            withContext(Dispatchers.IO) { ensureApplicationAfterRecovery(::appendLog) }
+            return
+        }
         val expected = when (effectiveDeviceFamily) {
             DeviceFamilyKind.FM1 -> FlashBackupPlatform.FM1
             DeviceFamilyKind.SMK37 -> FlashBackupPlatform.SMK37
@@ -786,6 +900,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         job = job?.copy(phase = FlashPhase.BackingUp(0, FlashRestore.FLASH_SIZE))
         appendLog("Reading the full 1 MiB firmware flash twice (bootloader-safe snapshot). The device will restart into recovery.")
+        val awaitMidi: ((String) -> Unit) -> Boolean = { log ->
+            runBlocking { awaitApplicationMidiAfterBackup(log) }
+        }
         val session = Wl82BackupSession(getApplication())
         val entry = withContext(Dispatchers.IO) {
             session.capture(
@@ -798,26 +915,143 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             job = job?.copy(phase = FlashPhase.BackingUp(done.toInt(), total.toInt()))
                         }
                         if (total > 0 && done % 65536 == 0L) appendLog("… $label ${(100 * done / total).toInt()}%")
+                        else if (total > 0 && done >= total) appendLog("… $label")
                     }
                 },
-                hasUsbPermission = { device -> usbManager().hasPermission(device) },
-                requestUsbPermission = { device ->
-                    mainHandler.post { pendingUsbPermission = device }
-                    throw FlashImageBackupException("Waiting for USB permission for recovery mode")
-                },
+                obtainUsbPermission = ::obtainRecoveryUsbPermission,
+                awaitApplicationMidi = awaitMidi,
             )
         }
         settings.flashBackupKeepCount.takeIf { it > 0 }?.let { flashImageBackups.enforceKeepLimit(it) }
+        flashImageBackups.pruneRecentDuplicates(entry)
         flashImageBackups.reload()
         flashImageBackupTick++
+        entry.bootloaderSummary?.let { summary ->
+            lastBootloaderSummary = summary
+            appendLog("Bootloader: $summary")
+        }
         appendLog("Full flash backup saved: ${entry.displayTitle}.")
         queueFlashBackupNamePrompt(entry)
-        scan(force = true)
+    }
+
+    private suspend fun ensureApplicationAfterRecovery(log: (String) -> Unit) {
+        val app = getApplication<Application>()
+        val manager = usbManager()
+        val awaitMidi: ((String) -> Unit) -> Boolean = { line ->
+            runBlocking { awaitApplicationMidiAfterBackup(line) }
+        }
+        withContext(Dispatchers.IO) {
+            Wl82RecoveryExitOnly.leaveRecoveryIfPresent(
+                context = app,
+                manager = manager,
+                obtainUsbPermission = { device, lines -> obtainRecoveryUsbPermission(device, lines) },
+                log = log,
+                awaitApplicationMidi = awaitMidi,
+            )
+        }
+    }
+
+    private suspend fun awaitApplicationMidiAfterBackup(log: (String) -> Unit): Boolean {
+        val app = getApplication<Application>()
+        val manager = usbManager()
+        val deadline = SystemClock.elapsedRealtime() + Wl82ReconnectPolicy.DEFAULT_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val recoveryCount = Wl82AndroidUsb.recoveryDevices(manager).size
+            val midiHint = Wl82AndroidMidi.queryIdentity(app)
+            log("Application reconnect: recoveryDevices=$recoveryCount midiProbe=${midiHint ?: "none"}")
+            if (Wl82ReconnectPolicy.midiReady(midiIdentityPresent = midiHint != null, recoveryDeviceCount = recoveryCount)) {
+                if (reconnectMidiDuringFlash(log)) return true
+            }
+            if (midiHint != null && recoveryCount == 0) {
+                if (reconnectMidiDuringFlash(log)) return true
+            }
+            delay(500)
+        }
+        return reconnectMidiDuringFlash(log)
+    }
+
+    private suspend fun reconnectMidiDuringFlash(log: (String) -> Unit): Boolean =
+        withContext(Dispatchers.Default) {
+            releaseHeld()
+            ignorePortChangesUntil = System.currentTimeMillis() + 2_000
+            val found = updater.find()
+            if (found != null && !found.identity.isLoader) {
+                identity = found.identity
+                held = found
+                syncUpdaterDeviceLabel()
+                log("Application reconnect: held ${found.identity.text}")
+                true
+            } else {
+                runCatching { found?.connection?.close() }
+                log("Application reconnect: no application MIDI device yet")
+                false
+            }
+        }
+
+    private suspend fun ensureIdentityForPresetBackup() {
+        if (identity != null && identity?.isLoader != true) return
+        val deadline = SystemClock.elapsedRealtime() + Wl82ReconnectPolicy.DEFAULT_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (reconnectMidiDuringFlash(::appendLog)) return
+            delay(500)
+        }
+        deviceNotFound()
     }
 
     /** Non-blocking on the flash screen. Skipped when capture reuses a recent backup (PR #18). */
     private fun queueFlashBackupNamePrompt(entry: FlashImageBackup) {
         flashBackupNamePrompt = entry
+    }
+
+    private suspend fun awaitFirmwareMidiReadyForOta(log: (String) -> Unit) {
+        releaseHeld()
+        (transport as? com.fmswitch.midi.AndroidMidiTransport)?.closeAllOpenConnections()
+        val settleStart = SystemClock.elapsedRealtime()
+        log("OTA prep: post-recovery settle ${OtaReadinessPolicy.SETTLE_MS}ms (fresh MIDI port)")
+        delay(OtaReadinessPolicy.SETTLE_MS)
+        log("OTA prep: settle done (+${SystemClock.elapsedRealtime() - settleStart}ms)")
+        val deadline = SystemClock.elapsedRealtime() + OtaReadinessPolicy.PROBE_TIMEOUT_MS
+        var goodProbes = 0
+        var attempt = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
+            attempt++
+            val probeStart = SystemClock.elapsedRealtime()
+            val probe = withContext(Dispatchers.Default) {
+                releaseHeld()
+                (transport as? com.fmswitch.midi.AndroidMidiTransport)?.closeAllOpenConnections()
+                val found = updater.find({ identity -> !identity.isLoader })
+                if (found != null) {
+                    val text = found.identity.text
+                    found.connection.close()
+                    text
+                } else {
+                    null
+                }
+            }
+            val elapsed = SystemClock.elapsedRealtime() - probeStart
+            if (probe != null) {
+                goodProbes++
+                log("OTA prep: identity probe #$attempt ok (+${elapsed}ms) $probe (good=$goodProbes)")
+                if (goodProbes >= OtaReadinessPolicy.MIN_GOOD_PROBES) {
+                    log(
+                        "OTA prep: MIDI ready for upgrade after ${SystemClock.elapsedRealtime() - settleStart}ms total",
+                    )
+                    return
+                }
+            } else {
+                goodProbes = 0
+                log("OTA prep: identity probe #$attempt no answer (+${elapsed}ms)")
+            }
+            delay(OtaReadinessPolicy.PROBE_INTERVAL_MS)
+        }
+        deviceNotFound()
+    }
+
+    private fun isOtaStagingHandoffFailure(error: Exception): Boolean = when (error) {
+        is FM1UpdateError.Disconnected -> error.phase == FM1UpdateError.Phase.STAGING
+        is FM1UpdateError.Stalled -> error.phase == FM1UpdateError.Phase.STAGING
+        is FM1UpdateError.UnexpectedFinish -> error.phase == FM1UpdateError.Phase.STAGING
+        else -> false
     }
 
     fun dismissFlashBackupNamePrompt() {
@@ -835,6 +1069,76 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFlashBackupFavorite(entry: FlashImageBackup) {
         flashImageBackups.setFavorite(entry.id, !entry.favorite)
         flashImageBackupTick++
+    }
+
+    fun onSetupBuildVersionTap() {
+        if (usbDiagnostics.isRunning || job?.phase?.isRunning == true) return
+        val (next, open) = UsbDiagnosticsUnlock.registerTap(setupBuildVersionTapCount)
+        setupBuildVersionTapCount = next
+        if (open) openUsbDiagnostics()
+    }
+
+    fun openUsbDiagnostics() {
+        if (usbDiagnostics.isRunning || job?.phase?.isRunning == true) return
+        setupBuildVersionTapCount = 0
+        usbDiagnostics = UsbDiagnosticsState.Open
+    }
+
+    fun dismissUsbDiagnostics() {
+        if (usbDiagnostics.isRunning) return
+        usbDiagnostics = UsbDiagnosticsState.Hidden
+    }
+
+    val canEnterRecoveryViaMidi: Boolean
+        get() = settings.transportKind == TransportKind.USB_MIDI &&
+            identity != null &&
+            identity?.isLoader != true
+
+    fun runUsbDiagnostics(enterRecoveryViaMidi: Boolean) {
+        if (usbDiagnostics.isRunning) return
+        if (enterRecoveryViaMidi && !canEnterRecoveryViaMidi) {
+            usbDiagnostics = UsbDiagnosticsState.Failed(
+                "Connect the FM-1 or SMK-37 over USB in normal mode first, then try ENTER RECOVERY.",
+                emptyList(),
+            )
+            return
+        }
+        usbDiagnostics = UsbDiagnosticsState.Running()
+        val lines = mutableListOf<String>()
+        viewModelScope.launch {
+            try {
+                releaseHeld()
+                val session = Wl82DiagnosticsSession(getApplication())
+                val result = withContext(Dispatchers.IO) {
+                    session.run(
+                        logLine = { line ->
+                            synchronized(lines) {
+                                lines += line
+                                val snapshot = lines.toList()
+                                mainHandler.post { usbDiagnostics = UsbDiagnosticsState.Running(snapshot) }
+                            }
+                        },
+                        obtainUsbPermission = ::obtainRecoveryUsbPermission,
+                        enterRecoveryViaMidi = enterRecoveryViaMidi,
+                    )
+                }
+                result.bootloader?.summary?.let { lastBootloaderSummary = it }
+                usbDiagnostics = UsbDiagnosticsState.Finished(result.log, result.bootloader?.summary)
+                scan(force = true)
+            } catch (error: Exception) {
+                usbDiagnostics = UsbDiagnosticsState.Failed(
+                    error.message ?: "Diagnostics failed",
+                    synchronized(lines) { lines.toList() },
+                )
+            }
+        }
+    }
+
+    fun usbDiagnosticsLogText(): String = when (val state = usbDiagnostics) {
+        is UsbDiagnosticsState.Running -> state.lines.joinToString("\n")
+        is UsbDiagnosticsState.Finished -> state.lines.joinToString("\n")
+        is UsbDiagnosticsState.Failed -> state.lines.joinToString("\n")
+        else -> ""
     }
 
     fun restoreFlashImageBackup(entry: FlashImageBackup) {
@@ -862,11 +1166,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             val fraction = if (total == 0L) 0.0 else done.toDouble() / total
                             mainHandler.post { backupRestore = BackupRestore.Writing(entry.title, fraction) }
                         },
-                        hasUsbPermission = { device -> usbManager().hasPermission(device) },
-                        requestUsbPermission = { device ->
-                            mainHandler.post { pendingUsbPermission = device }
-                            throw FlashImageBackupException("Waiting for USB permission for recovery restore")
-                        },
+                        obtainUsbPermission = ::obtainRecoveryUsbPermission,
                     )
                 }
                 backupRestore = BackupRestore.Succeeded

@@ -3,6 +3,7 @@
 package com.fmswitch.model
 
 import android.content.Context
+import com.fmswitch.fm1kit.wl82.BootloaderAnalysis
 import com.fmswitch.fm1kit.wl82.FlashBackupPlatform
 import com.fmswitch.fm1kit.wl82.FlashImageBackupNaming
 import com.fmswitch.fm1kit.wl82.FlashImageBackupRetention
@@ -29,6 +30,9 @@ data class FlashImageBackup(
     val platform: String = FlashBackupPlatform.UNKNOWN.name,
     val displayName: String? = null,
     val favorite: Boolean = false,
+    val bootloaderSummary: String? = null,
+    val bootloaderBoard: String? = null,
+    val bootloaderVersion: String? = null,
 ) {
     val platformKind: FlashBackupPlatform
         get() = runCatching { FlashBackupPlatform.valueOf(platform) }.getOrDefault(FlashBackupPlatform.UNKNOWN)
@@ -72,6 +76,9 @@ class FlashImageBackupStore(context: Context) {
                 platform = meta?.platform ?: FlashBackupPlatform.UNKNOWN.name,
                 displayName = meta?.displayName,
                 favorite = meta?.favorite == true,
+                bootloaderSummary = meta?.bootloaderSummary,
+                bootloaderBoard = meta?.bootloaderBoard,
+                bootloaderVersion = meta?.bootloaderVersion,
             )
         }?.sortedWith(
             compareByDescending<FlashImageBackup> { it.favorite }
@@ -90,6 +97,7 @@ class FlashImageBackupStore(context: Context) {
         deviceHash: String,
         firmwareIdentity: String?,
         platform: FlashBackupPlatform,
+        bootloader: BootloaderAnalysis? = null,
     ): FlashImageBackup {
         require(FlashImageBackupNaming.PENDING.matches(pending.name))
         require(FlashImageBackupNaming.isValidSha256(deviceHash))
@@ -101,15 +109,16 @@ class FlashImageBackupStore(context: Context) {
         if (!pending.renameTo(dest)) throw IOException("Cannot publish backup")
         val suggested = FlashImageBackupNaming.suggestedDisplayName(firmwareIdentity, createdAt)
         val displayName = if (firmwareIdentity.isNullOrBlank()) null else suggested
-        saveMeta(
-            id,
-            Meta(
-                firmwareIdentity = firmwareIdentity,
-                platform = platform.name,
-                displayName = displayName,
-                favorite = false,
-            ),
+        val meta = Meta(
+            firmwareIdentity = firmwareIdentity,
+            platform = platform.name,
+            displayName = displayName,
+            favorite = false,
+            bootloaderSummary = bootloader?.summary,
+            bootloaderBoard = bootloader?.identity?.board,
+            bootloaderVersion = bootloader?.identity?.version,
         )
+        saveMeta(id, meta)
         val entry = FlashImageBackup(
             id = id,
             createdAt = createdAt,
@@ -118,6 +127,9 @@ class FlashImageBackupStore(context: Context) {
             platform = platform.name,
             displayName = displayName,
             favorite = false,
+            bootloaderSummary = meta.bootloaderSummary,
+            bootloaderBoard = meta.bootloaderBoard,
+            bootloaderVersion = meta.bootloaderVersion,
         )
         items = listOf(entry) + items.filterNot { it.id == entry.id }
         return entry
@@ -172,6 +184,9 @@ class FlashImageBackupStore(context: Context) {
                         "platform" to entry.platform,
                         "displayName" to entry.displayName,
                         "favorite" to entry.favorite,
+                        "bootloaderSummary" to entry.bootloaderSummary,
+                        "bootloaderBoard" to entry.bootloaderBoard,
+                        "bootloaderVersion" to entry.bootloaderVersion,
                     ),
                 ).toByteArray(),
             )
@@ -206,6 +221,16 @@ class FlashImageBackupStore(context: Context) {
         }
     }
 
+    fun pruneRecentDuplicates(keep: FlashImageBackup, withinMs: Long = FlashImageBackupReuse.WINDOW_MS) {
+        val identity = keep.firmwareIdentity ?: return
+        val cutoff = System.currentTimeMillis() - withinMs
+        items.filter { entry ->
+            entry.id != keep.id &&
+                !entry.favorite &&
+                entry.firmwareIdentity == identity &&
+                entry.createdAt >= cutoff
+        }.forEach { delete(it) }
+    }
     private fun exportBinName(entry: FlashImageBackup): String {
         val slug = entry.displayTitle.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').lowercase()
         val prefix = if (slug.isEmpty()) "" else "$slug-"
@@ -218,6 +243,9 @@ class FlashImageBackupStore(context: Context) {
         val platform: String? = null,
         val displayName: String? = null,
         val favorite: Boolean = false,
+        val bootloaderSummary: String? = null,
+        val bootloaderBoard: String? = null,
+        val bootloaderVersion: String? = null,
     )
 
     private fun metaFile(id: String) = File(directory, "${id.substringBeforeLast('.')}.meta.json")

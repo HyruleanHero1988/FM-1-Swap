@@ -16,6 +16,16 @@ object Wl82AndroidUsb {
         device.vendorId == 0x4c4a && massStorageInterfaces(device).size == 1
     }.sortedBy { it.deviceName }
 
+    /** Picks the lone recovery device matching VID/PID after USB re-enumeration (path may change). */
+    fun resolveRecoveryDevice(manager: UsbManager, vendorId: Int, productId: Int): UsbDevice? {
+        val matches = recoveryDevices(manager).filter { it.vendorId == vendorId && it.productId == productId }
+        return when (matches.size) {
+            1 -> matches.single()
+            0 -> recoveryDevices(manager).singleOrNull()
+            else -> matches.minByOrNull { it.deviceName }
+        }
+    }
+
     private fun massStorageInterfaces(device: UsbDevice): List<UsbInterface> =
         (0 until device.interfaceCount).map(device::getInterface).filter { usbInterface ->
             usbInterface.interfaceClass == 0x08 && usbInterface.interfaceSubclass == 0x06 &&

@@ -91,7 +91,10 @@ fun FlashScreen(model: AppViewModel) {
             }
             is FlashPhase.Failed -> PixelPanel(title = "STOPPED") {
                 MonoText(phase.message, size = 15)
-                if (phase.canResume) {
+                if (job.flashImageBackupFailed) {
+                    NoteText("The write did not start. A full 1 MiB snapshot is required unless you accept the risk.")
+                    PixelButton("FLASH WITHOUT BACKUP", prominent = true) { model.flashWithoutImageBackup() }
+                } else if (phase.canResume) {
                     PixelButton("RESUME", prominent = true) { model.resumeFlash() }
                 } else {
                     PixelButton("TRY AGAIN") { model.resumeFlash() }
@@ -100,10 +103,10 @@ fun FlashScreen(model: AppViewModel) {
             }
             is FlashPhase.BackingUp -> PixelPanel(title = "SAVING A COPY FIRST") {
                 MonoText(
-                    "Saving a copy of what this firmware can give back, before anything is written.",
+                    "Reading the full flash and/or presets. Keep the cable connected.",
                     size = 14,
                 )
-                NoteText("Kept on this phone. The write has not started.")
+                NoteText("Optional name prompt can stay open; the write continues when backup steps finish.")
             }
             else -> PixelPanel(title = "KEEP THIS SCREEN OPEN") {
                 MonoText(
@@ -125,6 +128,13 @@ fun FlashScreen(model: AppViewModel) {
         }
     }
     if (restoring) VoiceRestoreSheet(model) { restoring = false }
+    model.flashBackupNamePrompt?.let { entry ->
+        FlashBackupNameDialog(
+            entry = entry,
+            onDismiss = { model.dismissFlashBackupNamePrompt() },
+            onSave = { name -> model.saveFlashBackupDisplayName(entry, name) },
+        )
+    }
 }
 
 @Composable

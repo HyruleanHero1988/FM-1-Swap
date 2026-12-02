@@ -43,8 +43,8 @@ import com.fmswitch.theme.lcdText
 fun DeviceScreen(model: AppViewModel) {
     var restoring by remember { mutableStateOf(false) }
     val theme = LocalPhosphor.current
-    val smk = model.effectiveDeviceFamily == DeviceFamilyKind.SMK37
-    val deviceLabel = model.effectiveDeviceFamily.productLabel.let { if (it == "device") "FM-1" else it }
+    val smk = model.setupTargetFamily == DeviceFamilyKind.SMK37
+    val deviceLabel = model.setupTargetFamily.productLabel.let { if (it == "device") "FM-1" else it }
     Column(
         Modifier
             .fillMaxSize()

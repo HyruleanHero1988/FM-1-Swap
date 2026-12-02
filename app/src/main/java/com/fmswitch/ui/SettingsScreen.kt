@@ -52,7 +52,7 @@ import com.fmswitch.theme.pixelText
 fun SettingsScreen(model: AppViewModel) {
     val theme = LocalPhosphor.current
     val context = LocalContext.current
-    val smk = model.effectiveDeviceFamily == DeviceFamilyKind.SMK37
+    val smk = model.setupTargetFamily == DeviceFamilyKind.SMK37
     @Suppress("UNUSED_EXPRESSION")
     model.themeTick
     @Suppress("UNUSED_EXPRESSION")
@@ -65,6 +65,23 @@ fun SettingsScreen(model: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         ScreenHeader("SETUP")
+        PixelPanel(title = "FULL FLASH BACKUPS") {
+            NoteText(
+                "Older snapshots beyond the limit are removed automatically. Choose KEEP ALL to never delete. Starred backups are always kept.",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0, 6, 12, 24, 48).forEach { count ->
+                    PixelButton(
+                        if (count == 0) "KEEP ALL" else "KEEP $count",
+                        compact = true,
+                        prominent = model.settings.flashBackupKeepCount == count,
+                    ) {
+                        model.settings.flashBackupKeepCount = count
+                        model.listTick++
+                    }
+                }
+            }
+        }
         PixelPanel(title = "SAFETY + RECOVERY") {
             MonoText(SafetyNotice.TEXT, size = 14)
             Spacer(Modifier.height(8.dp))

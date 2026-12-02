@@ -115,6 +115,10 @@ class AppSettings(private val prefs: SharedPreferences) {
     var autoSaveTried: Boolean
         get() = prefs.getBoolean("autoSaveTried", true)
         set(value) { prefs.edit().putBoolean("autoSaveTried", value).apply() }
+    /** Maximum 1 MiB flash snapshots to keep on this phone. 0 keeps all (no automatic deletion). */
+    var flashBackupKeepCount: Int
+        get() = prefs.getInt("flashBackupKeepCount", 12)
+        set(value) { prefs.edit().putInt("flashBackupKeepCount", value.coerceIn(0, 200)).apply() }
     /** Off, TRY runs at the real FM-1 clock and hides the 100 / 160 / 240 buttons. */
     var chooseEmulatorClock: Boolean
         get() = prefs.getBoolean("chooseEmulatorClock", false)

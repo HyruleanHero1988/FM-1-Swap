@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,11 @@ fun RootScreen(model: AppViewModel) {
     val dark = model.settings.appearance.resolvesDark(isSystemInDarkTheme())
     val theme = model.theme(dark)
     val view = LocalView.current
+    val activity = view.context as? com.fmswitch.MainActivity
+    LaunchedEffect(model.pendingUsbPermission) {
+        val device = model.pendingUsbPermission ?: return@LaunchedEffect
+        activity?.requestUsbPermission(device)
+    }
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
         WindowInsetsControllerCompat(window, view).apply {

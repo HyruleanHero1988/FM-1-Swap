@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,6 +38,8 @@ import com.fmswitch.fm1kit.mightHaveEditorBackup
 import com.fmswitch.fm1kit.supportsBaudGirlBackup
 import com.fmswitch.model.BackupOffer
 import com.fmswitch.model.AppViewModel
+import com.fmswitch.model.FlashImageBackup
+import com.fmswitch.fm1kit.wl82.FlashImageBackupNaming
 import com.fmswitch.model.BackupRestore
 import com.fmswitch.model.FlashProbe
 import com.fmswitch.model.StoredFirmware
@@ -63,6 +67,8 @@ fun LibraryScreen(model: AppViewModel) {
     var message by remember { mutableStateOf<String?>(null) }
     var confirmingClear by remember { mutableStateOf(false) }
     var flashing by remember { mutableStateOf<StoredFirmware?>(null) }
+    var renamingFlashBackup by remember { mutableStateOf<FlashImageBackup?>(null) }
+    var deletingFlashBackup by remember { mutableStateOf<FlashImageBackup?>(null) }
     @Suppress("UNUSED_EXPRESSION")
     model.libraryTick
     @Suppress("UNUSED_EXPRESSION")
@@ -196,11 +202,25 @@ fun LibraryScreen(model: AppViewModel) {
                         Modifier
                             .fillMaxWidth()
                             .background(theme.surface)
-                            .padding(10.dp),
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        BasicText(entry.title.uppercase(), style = pixelText(12.sp, bold = true, color = theme.bright))
-                        MonoText("${entry.sha256.take(16)}…", size = 12, dim = true)
-                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            BasicText(
+                                if (entry.favorite) "★  " else "",
+                                style = pixelText(14.sp, bold = true, color = theme.bright),
+                            )
+                            BasicText(entry.displayTitle.uppercase(), style = pixelText(12.sp, bold = true, color = theme.bright))
+                        }
+                        MonoText("${entry.platformKind.label}  ·  ${entry.sha256.take(12)}…", size = 12, dim = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PixelButton(
+                                if (entry.favorite) "STARRED" else "STAR",
+                                compact = true,
+                                prominent = entry.favorite,
+                            ) { model.toggleFlashBackupFavorite(entry) }
+                            PixelButton("RENAME", compact = true) { renamingFlashBackup = entry }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PixelButton("RESTORE", compact = true, prominent = true, enabled = connected && !model.isWriting) {
                                 model.restoreFlashImageBackup(entry)
@@ -209,7 +229,9 @@ fun LibraryScreen(model: AppViewModel) {
                                 exportFlashTarget = entry
                                 exportFlash.launch("fm1-flash-${entry.createdAt}.zip")
                             }
-                            PixelButton("REMOVE", compact = true) { model.removeFlashImageBackup(entry) }
+                            PixelButton("REMOVE", compact = true) {
+                                if (entry.favorite) deletingFlashBackup = entry else model.removeFlashImageBackup(entry)
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -268,6 +290,90 @@ fun LibraryScreen(model: AppViewModel) {
         FlashConfirmSheet(model, item, requires) {
             flashing = null
             if (!model.isWriting) model.scan(force = true)
+        }
+    }
+    renamingFlashBackup?.let { entry ->
+        FlashBackupNameDialog(
+            entry = entry,
+            onDismiss = { renamingFlashBackup = null },
+            onSave = { name ->
+                model.saveFlashBackupDisplayName(entry, name)
+                renamingFlashBackup = null
+            },
+        )
+    }
+    deletingFlashBackup?.let { entry ->
+        FlashBackupDeleteDialog(
+            entry = entry,
+            onDismiss = { deletingFlashBackup = null },
+            onConfirm = {
+                model.removeFlashImageBackup(entry)
+                deletingFlashBackup = null
+            },
+        )
+    }
+}
+
+@Composable
+fun FlashBackupNameDialog(
+    entry: FlashImageBackup,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    val theme = LocalPhosphor.current
+    var text by remember(entry.id) {
+        mutableStateOf(
+            entry.displayName
+                ?: FlashImageBackupNaming.suggestedDisplayName(entry.firmwareIdentity, entry.createdAt),
+        )
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .background(theme.background)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ScreenHeader("NAME BACKUP")
+            NoteText("This name is stored in metadata only; the flash file on disk is unchanged.")
+            PixelBox {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = monoText(16, theme.bright),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PixelButton("CANCEL", modifier = Modifier.weight(1f)) { onDismiss() }
+                PixelButton("SAVE", modifier = Modifier.weight(1f), prominent = true) { onSave(text) }
+            }
+        }
+    }
+}
+
+@Composable
+fun FlashBackupDeleteDialog(
+    entry: FlashImageBackup,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val theme = LocalPhosphor.current
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .background(theme.background)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ScreenHeader("DELETE STARRED?")
+            MonoText("Remove \"${entry.displayTitle}\" from this phone?", size = 15)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PixelButton("KEEP", modifier = Modifier.weight(1f)) { onDismiss() }
+                PixelButton("DELETE", modifier = Modifier.weight(1f), prominent = true) { onConfirm() }
+            }
         }
     }
 }

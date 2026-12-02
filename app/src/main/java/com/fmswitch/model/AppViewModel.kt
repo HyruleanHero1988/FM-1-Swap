@@ -232,6 +232,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val effectiveDeviceFamily: DeviceFamilyKind
         get() = DevicePlatform.effective(settings.deviceUiMode, identity)
 
+    /** SETUP / catalogue target when nothing is plugged in: AUTO → FM-1; explicit SMK-37 unchanged. */
+    val setupTargetFamily: DeviceFamilyKind
+        get() = when (settings.deviceUiMode) {
+            DeviceUiMode.FM1 -> DeviceFamilyKind.FM1
+            DeviceUiMode.SMK37 -> DeviceFamilyKind.SMK37
+            DeviceUiMode.AUTO -> identity?.let { DeviceFamily.deviceFamilyFor(it) } ?: DeviceFamilyKind.FM1
+        }
+
     val tryEmulatorEnabled: Boolean
         get() = effectiveDeviceFamily != DeviceFamilyKind.SMK37
 
@@ -304,6 +312,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var backupTick by mutableIntStateOf(0)
     var flashImageBackupTick by mutableIntStateOf(0)
+    var flashBackupNamePrompt by mutableStateOf<FlashImageBackup?>(null)
     var pendingUsbPermission by mutableStateOf<android.hardware.usb.UsbDevice?>(null)
     var log by mutableStateOf<List<String>>(emptyList())
         private set
@@ -468,7 +477,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     held = found
                     syncUpdaterDeviceLabel()
                     ignorePortChangesUntil = System.currentTimeMillis() + 2_000
-                } else if (force || ports.isEmpty()) {
+                } else {
                     identity = null
                     syncUpdaterDeviceLabel()
                 }
@@ -801,8 +810,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         settings.flashBackupKeepCount.takeIf { it > 0 }?.let { flashImageBackups.enforceKeepLimit(it) }
         flashImageBackups.reload()
         flashImageBackupTick++
-        appendLog("Full flash backup saved (${entry.platformKind.label}, SHA-256 ${entry.sha256.take(12)}…).")
+        appendLog("Full flash backup saved: ${entry.displayTitle}.")
+        if (entry.firmwareIdentity.isNullOrBlank()) {
+            flashBackupNamePrompt = entry
+        }
         scan(force = true)
+    }
+
+    fun dismissFlashBackupNamePrompt() {
+        flashBackupNamePrompt = null
+    }
+
+    fun saveFlashBackupDisplayName(entry: FlashImageBackup, name: String) {
+        runCatching {
+            flashImageBackups.updateDisplayName(entry.id, name)
+            flashImageBackupTick++
+        }
+        if (flashBackupNamePrompt?.id == entry.id) flashBackupNamePrompt = null
+    }
+
+    fun toggleFlashBackupFavorite(entry: FlashImageBackup) {
+        flashImageBackups.setFavorite(entry.id, !entry.favorite)
+        flashImageBackupTick++
     }
 
     fun restoreFlashImageBackup(entry: FlashImageBackup) {

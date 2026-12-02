@@ -50,4 +50,22 @@ object FlashImageBackupNaming {
     }
 
     fun validateImageSize(size: Long): Boolean = size == FlashRestore.FLASH_SIZE.toLong()
+
+    fun suggestedDisplayName(firmwareIdentity: String?, createdAt: Long): String {
+        val stamp = displayTimestamp(createdAt)
+        val identity = firmwareIdentity?.trim()
+        return if (identity.isNullOrEmpty()) {
+            "Unknown firmware · $stamp"
+        } else {
+            "$identity · $stamp"
+        }
+    }
+
+    fun normalizeDisplayName(raw: String): String? {
+        val name = raw.trim()
+        if (name.isEmpty()) return null
+        require(name.length <= 80) { "Name is too long" }
+        require(name.all { it.code >= 0x20 && it.code != 0x7f }) { "Invalid name" }
+        return name
+    }
 }

@@ -23,6 +23,14 @@ class FlashImageBackupNamingTest {
     }
 
     @Test
+    fun suggestedNameUsesIdentityOrUnknown() {
+        val named = FlashImageBackupNaming.suggestedDisplayName("FM-1_916", 1_700_000_000_000)
+        assertTrue(named.startsWith("FM-1_916 · "))
+        val unknown = FlashImageBackupNaming.suggestedDisplayName(null, 1_700_000_000_000)
+        assertTrue(unknown.startsWith("Unknown firmware · "))
+    }
+
+    @Test
     fun incompatiblePlatformGuard() {
         assertEquals(FlashBackupCompatibility.INCOMPATIBLE, flashBackupCompatibility(FlashBackupPlatform.FM1, FlashBackupPlatform.SMK37))
         assertEquals(FlashBackupCompatibility.COMPATIBLE, flashBackupCompatibility(FlashBackupPlatform.FM1, FlashBackupPlatform.FM1))

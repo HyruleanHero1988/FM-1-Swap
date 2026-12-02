@@ -5,6 +5,7 @@ package com.fmswitch.model
 import android.content.Context
 import com.fmswitch.fm1kit.wl82.FlashBackupPlatform
 import com.fmswitch.fm1kit.wl82.FlashImageBackupNaming
+import com.fmswitch.fm1kit.wl82.FlashImageBackupRetention
 import com.fmswitch.fm1kit.wl82.FlashImageBackupValidation
 import com.fmswitch.fm1kit.wl82.FlashRestore
 import com.fmswitch.fm1kit.wl82.RestoreImage
@@ -25,23 +26,28 @@ data class FlashImageBackup(
     val sha256: String,
     val firmwareIdentity: String? = null,
     val platform: String = FlashBackupPlatform.UNKNOWN.name,
+    val displayName: String? = null,
+    val favorite: Boolean = false,
 ) {
     val platformKind: FlashBackupPlatform
         get() = runCatching { FlashBackupPlatform.valueOf(platform) }.getOrDefault(FlashBackupPlatform.UNKNOWN)
 
+    val displayTitle: String
+        get() = displayName?.takeIf { it.isNotBlank() }
+            ?: FlashImageBackupNaming.suggestedDisplayName(firmwareIdentity, createdAt)
+
     val title: String
         get() = buildString {
-            append(platformKind.label)
+            append(displayTitle)
             append(" · ")
-            append(FlashImageBackupNaming.displayTimestamp(createdAt))
-            firmwareIdentity?.let { append(" · ").append(it) }
+            append(platformKind.label)
         }
 }
 
 class FlashImageBackupStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val directory = File(context.filesDir, "flash-backups").apply { mkdirs() }
-  private var counter = (directory.listFiles()?.count { FlashImageBackupNaming.PENDING.matches(it.name) } ?: 0).toLong()
+    private var counter = (directory.listFiles()?.count { FlashImageBackupNaming.PENDING.matches(it.name) } ?: 0).toLong()
 
     var items: List<FlashImageBackup> = emptyList()
         private set
@@ -63,8 +69,14 @@ class FlashImageBackupStore(context: Context) {
                 sha256 = sha,
                 firmwareIdentity = meta?.firmwareIdentity ?: FlashImageBackupNaming.decodeFirmwareIdentity(file.name),
                 platform = meta?.platform ?: FlashBackupPlatform.UNKNOWN.name,
+                displayName = meta?.displayName,
+                favorite = meta?.favorite == true,
             )
-        }?.sortedByDescending { it.createdAt }.orEmpty()
+        }?.sortedWith(
+            compareByDescending<FlashImageBackup> { it.favorite }
+                .thenByDescending { it.createdAt }
+                .thenByDescending { it.id },
+        ).orEmpty()
     }
 
     fun createPending(): File {
@@ -86,13 +98,47 @@ class FlashImageBackupStore(context: Context) {
         val dest = File(directory, id)
         if (dest.exists()) throw IOException("Cannot publish backup")
         if (!pending.renameTo(dest)) throw IOException("Cannot publish backup")
-        saveMeta(id, Meta(firmwareIdentity, platform.name))
-        val entry = FlashImageBackup(id, createdAt, deviceHash, firmwareIdentity, platform.name)
+        val suggested = FlashImageBackupNaming.suggestedDisplayName(firmwareIdentity, createdAt)
+        val displayName = if (firmwareIdentity.isNullOrBlank()) null else suggested
+        saveMeta(
+            id,
+            Meta(
+                firmwareIdentity = firmwareIdentity,
+                platform = platform.name,
+                displayName = displayName,
+                favorite = false,
+            ),
+        )
+        val entry = FlashImageBackup(
+            id = id,
+            createdAt = createdAt,
+            sha256 = deviceHash,
+            firmwareIdentity = firmwareIdentity,
+            platform = platform.name,
+            displayName = displayName,
+            favorite = false,
+        )
         items = listOf(entry) + items.filterNot { it.id == entry.id }
         return entry
     }
 
     fun discard(pending: File): Boolean = !pending.exists() || pending.delete()
+
+    fun updateDisplayName(id: String, rawName: String): FlashImageBackup {
+        val name = FlashImageBackupNaming.normalizeDisplayName(rawName)
+            ?: throw IOException("Name cannot be empty")
+        val meta = loadMeta(id) ?: Meta()
+        saveMeta(id, meta.copy(displayName = name))
+        reload()
+        return items.first { it.id == id }
+    }
+
+    fun setFavorite(id: String, favorite: Boolean): FlashImageBackup {
+        val meta = loadMeta(id) ?: Meta()
+        saveMeta(id, meta.copy(favorite = favorite))
+        reload()
+        return items.first { it.id == id }
+    }
 
     fun delete(entry: FlashImageBackup) {
         File(directory, entry.id).takeIf { it.isFile }?.delete()
@@ -123,6 +169,8 @@ class FlashImageBackupStore(context: Context) {
                         "createdAt" to entry.createdAt,
                         "firmwareIdentity" to entry.firmwareIdentity,
                         "platform" to entry.platform,
+                        "displayName" to entry.displayName,
+                        "favorite" to entry.favorite,
                     ),
                 ).toByteArray(),
             )
@@ -130,23 +178,33 @@ class FlashImageBackupStore(context: Context) {
         }
     }
 
-    fun enforceKeepLimit(maxCount: Int) {
-        if (maxCount <= 0) return
-        val drop = items.drop(maxCount)
-        drop.forEach { delete(it) }
+    fun enforceKeepLimit(maxNonFavorite: Int) {
+        if (maxNonFavorite <= 0) return
+        val toDrop = FlashImageBackupRetention.idsToPrune(
+            items.map { com.fmswitch.fm1kit.wl82.RetentionEntry(it.id, it.createdAt, it.favorite) },
+            maxNonFavorite,
+        )
+        toDrop.forEach { id ->
+            items.firstOrNull { it.id == id }?.let { delete(it) }
+        }
         reload()
     }
 
     fun verified(file: File, expected: String): Boolean = FlashImageBackupValidation.matches(file, expected)
 
     private fun exportBinName(entry: FlashImageBackup): String {
-        val slug = entry.firmwareIdentity?.replace(Regex("[^A-Za-z0-9]+"), "-")?.trim('-')?.lowercase().orEmpty()
+        val slug = entry.displayTitle.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').lowercase()
         val prefix = if (slug.isEmpty()) "" else "$slug-"
         return "${prefix}${entry.sha256.lowercase()}.bin"
     }
 
     @Serializable
-    private data class Meta(val firmwareIdentity: String? = null, val platform: String? = null)
+    private data class Meta(
+        val firmwareIdentity: String? = null,
+        val platform: String? = null,
+        val displayName: String? = null,
+        val favorite: Boolean = false,
+    )
 
     private fun metaFile(id: String) = File(directory, "${id.substringBeforeLast('.')}.meta.json")
 

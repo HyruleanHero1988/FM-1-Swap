@@ -65,6 +65,8 @@ import com.fmswitch.fm1kit.wl82.FlashRestore
 import com.fmswitch.emu.EmulatorClock
 import com.fmswitch.emu.Fm1Engine
 import com.fmswitch.midi.AndroidMidiTransport
+import com.fmswitch.usb.UsbPermissionBroker
+import android.hardware.usb.UsbDevice
 import com.fmswitch.icon.AppIconApplier
 import com.fmswitch.theme.PhosphorTheme
 import com.fmswitch.update.AppRelease
@@ -390,6 +392,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var backupRestoreSeq = 0
     private var backupProbeSeq = 0
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val usbPermissionBroker = UsbPermissionBroker({ usbManager() }, mainHandler)
     var simulated: SimulatedFM1? = null
         private set
 
@@ -778,13 +781,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         flashImageBackups.exportZip(entry, destination)
     }
 
-    fun onUsbPermissionResult(granted: Boolean) {
-        usbPermissionWait?.invoke(granted)
-        usbPermissionWait = null
-        pendingUsbPermission = null
+    fun onUsbPermissionBroadcast(extraGranted: Boolean, device: UsbDevice?, granted: Boolean) {
+        android.util.Log.i(
+            "UsbPermission",
+            "onUsbPermissionBroadcast extraGranted=$extraGranted granted=$granted device=${device?.deviceName}",
+        )
+        usbPermissionBroker.onPermissionBroadcast(extraGranted, device)
+        if (granted) pendingUsbPermission = null
     }
 
-    private var usbPermissionWait: ((Boolean) -> Unit)? = null
+    private fun obtainRecoveryUsbPermission(device: UsbDevice, log: (String) -> Unit): UsbDevice =
+        usbPermissionBroker.awaitRecoveryPermission(device, log) { pending -> pendingUsbPermission = pending }
 
     private suspend fun captureFlashImageBackup() {
         val current = identity
@@ -815,11 +822,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         if (total > 0 && done % 65536 == 0L) appendLog("… $label ${(100 * done / total).toInt()}%")
                     }
                 },
-                hasUsbPermission = { device -> usbManager().hasPermission(device) },
-                requestUsbPermission = { device ->
-                    mainHandler.post { pendingUsbPermission = device }
-                    throw FlashImageBackupException("Waiting for USB permission for recovery mode")
-                },
+                obtainUsbPermission = ::obtainRecoveryUsbPermission,
             )
         }
         settings.flashBackupKeepCount.takeIf { it > 0 }?.let { flashImageBackups.enforceKeepLimit(it) }
@@ -903,11 +906,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 mainHandler.post { usbDiagnostics = UsbDiagnosticsState.Running(snapshot) }
                             }
                         },
-                        hasUsbPermission = { device -> usbManager().hasPermission(device) },
-                        requestUsbPermission = { device ->
-                            mainHandler.post { pendingUsbPermission = device }
-                            throw FlashImageBackupException("Waiting for USB permission for WL82 diagnostics")
-                        },
+                        obtainUsbPermission = ::obtainRecoveryUsbPermission,
                         enterRecoveryViaMidi = enterRecoveryViaMidi,
                     )
                 }
@@ -955,11 +954,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             val fraction = if (total == 0L) 0.0 else done.toDouble() / total
                             mainHandler.post { backupRestore = BackupRestore.Writing(entry.title, fraction) }
                         },
-                        hasUsbPermission = { device -> usbManager().hasPermission(device) },
-                        requestUsbPermission = { device ->
-                            mainHandler.post { pendingUsbPermission = device }
-                            throw FlashImageBackupException("Waiting for USB permission for recovery restore")
-                        },
+                        obtainUsbPermission = ::obtainRecoveryUsbPermission,
                     )
                 }
                 backupRestore = BackupRestore.Succeeded

@@ -30,8 +30,7 @@ class Wl82BackupSession(private val context: Context) {
         midiIdentity: String?,
         expectedPlatform: FlashBackupPlatform,
         onProgress: (done: Long, total: Long, label: String) -> Unit,
-        hasUsbPermission: (UsbDevice) -> Boolean,
-        requestUsbPermission: (UsbDevice) -> Unit,
+        obtainUsbPermission: (UsbDevice, (String) -> Unit) -> UsbDevice,
     ): FlashImageBackup {
         Wl82ReadSafety.batteryGateMessage(context)?.let {
             throw FlashImageBackupException(it)
@@ -45,14 +44,9 @@ class Wl82BackupSession(private val context: Context) {
             releaseHeldMidi()
             val previousNames = Wl82AndroidUsb.recoveryDevices(manager).map { it.deviceName }.toSet()
             midiHold = Wl82AndroidMidi.sendBootloaderReboot(context)
-            val deviceName = waitForBootloader(previousNames) { onProgress(0, total, "Waiting for recovery USB") }
-            val device = Wl82AndroidUsb.recoveryDevices(manager).singleOrNull { it.deviceName == deviceName }
-                ?: throw FlashImageBackupException("Recovery USB device disappeared")
-            if (!hasUsbPermission(device)) {
-                requestUsbPermission(device)
-                throw FlashImageBackupException("USB permission is required to read flash in recovery mode")
-            }
-            val opened = BotTransport(Wl82AndroidUsb.open(manager, device))
+            val device = waitForBootloader(previousNames) { onProgress(0, total, "Waiting for recovery USB") }
+            val permitted = obtainUsbPermission(device) { line -> onProgress(0, total, line) }
+            val opened = BotTransport(Wl82AndroidUsb.open(manager, permitted))
             transport = opened
             val connector = Wl82RecoveryConnect(context, manager)
             val connected = connector.connect(opened, readOnlyAfterLoader = true) {}
@@ -114,8 +108,7 @@ class Wl82BackupSession(private val context: Context) {
         store: FlashImageBackupStore,
         entry: FlashImageBackup,
         onProgress: (done: Long, total: Long, label: String) -> Unit,
-        hasUsbPermission: (UsbDevice) -> Boolean,
-        requestUsbPermission: (UsbDevice) -> Unit,
+        obtainUsbPermission: (UsbDevice, (String) -> Unit) -> UsbDevice,
     ) {
         val image = store.open(entry).use { it.readBytes() }
         require(image.size == FlashRestore.FLASH_SIZE)
@@ -123,11 +116,8 @@ class Wl82BackupSession(private val context: Context) {
         try {
             val device = Wl82AndroidUsb.recoveryDevices(manager).singleOrNull()
                 ?: throw FlashImageBackupException("Connect the device in recovery mode (hold OCT− at power-on, or let the app restart it)")
-            if (!hasUsbPermission(device)) {
-                requestUsbPermission(device)
-                throw FlashImageBackupException("USB permission is required to restore flash")
-            }
-            val opened = BotTransport(Wl82AndroidUsb.open(manager, device))
+            val permitted = obtainUsbPermission(device) { line -> onProgress(0, image.size.toLong(), line) }
+            val opened = BotTransport(Wl82AndroidUsb.open(manager, permitted))
             transport = opened
             val connector = Wl82RecoveryConnect(context, manager)
             val connected = connector.connect(opened, readOnlyAfterLoader = false) {}
@@ -146,7 +136,7 @@ class Wl82BackupSession(private val context: Context) {
         }
     }
 
-    private fun waitForBootloader(previousNames: Set<String>, tick: () -> Unit): String {
+    private fun waitForBootloader(previousNames: Set<String>, tick: () -> Unit): UsbDevice {
         val deadline = SystemClock.elapsedRealtime() + 15_000
         var sawDisconnect = previousNames.isEmpty()
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -155,7 +145,7 @@ class Wl82BackupSession(private val context: Context) {
             if (devices.size > 1) throw FlashImageBackupException("Multiple recovery USB devices found. Connect only one.")
             if (devices.isEmpty()) sawDisconnect = true
             val device = devices.singleOrNull()
-            if (device != null && (sawDisconnect || device.deviceName !in previousNames)) return device.deviceName
+            if (device != null && (sawDisconnect || device.deviceName !in previousNames)) return device
             Thread.sleep(200)
         }
         throw FlashImageBackupException("Recovery USB interface did not appear. Check the cable and try again.")

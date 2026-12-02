@@ -27,8 +27,7 @@ class Wl82DiagnosticsSession(private val context: Context) {
 
     fun run(
         logLine: (String) -> Unit,
-        hasUsbPermission: (UsbDevice) -> Boolean,
-        requestUsbPermission: (UsbDevice) -> Unit,
+        obtainUsbPermission: (UsbDevice, (String) -> Unit) -> UsbDevice,
         enterRecoveryViaMidi: Boolean,
     ): Wl82DiagnosticsResult {
         Wl82ReadSafety.batteryGateMessage(context)?.let { throw FlashImageBackupException(it) }
@@ -52,9 +51,7 @@ class Wl82DiagnosticsSession(private val context: Context) {
                 appendLog("Opening MIDI and sending SysEx (no OTA write, no WL82 flash opcodes)")
                 midiHold = Wl82AndroidMidi.sendBootloaderReboot(context)
                 appendLog("SysEx sent; waiting for 4C4A USB mass-storage (${Wl82RecoveryEntry.EXPECTED_USB_PID_NOTE})")
-                val deviceName = waitForBootloader(previousNames.toSet()) { appendLog("Waiting for recovery USB…") }
-                val found = Wl82AndroidUsb.recoveryDevices(manager).singleOrNull { it.deviceName == deviceName }
-                    ?: throw FlashImageBackupException("Recovery USB device disappeared after SysEx")
+                val found = waitForBootloader(previousNames.toSet()) { appendLog("Waiting for recovery USB…") }
                 appendLog(
                     "Recovery USB appeared: VID %04X PID %04X".format(found.vendorId, found.productId),
                 )
@@ -66,7 +63,7 @@ class Wl82DiagnosticsSession(private val context: Context) {
                             Wl82RecoveryEntry.MANUAL_FM1,
                     )
             }
-            return runOnDevice(device, ::appendLog, lines, hasUsbPermission, requestUsbPermission)
+            return runOnDevice(device, ::appendLog, lines, obtainUsbPermission)
         } catch (error: ProtocolException) {
             if (enterRecoveryViaMidi) {
                 throw FlashImageBackupException(
@@ -85,20 +82,18 @@ class Wl82DiagnosticsSession(private val context: Context) {
         device: UsbDevice,
         appendLog: (String) -> Unit,
         lines: MutableList<String>,
-        hasUsbPermission: (UsbDevice) -> Boolean,
-        requestUsbPermission: (UsbDevice) -> Unit,
+        obtainUsbPermission: (UsbDevice, (String) -> Unit) -> UsbDevice,
     ): Wl82DiagnosticsResult {
         appendLog("Selected ${device.deviceName} (VID %04X PID %04X)".format(device.vendorId, device.productId))
-        if (!hasUsbPermission(device)) {
-            appendLog("Requesting Android USB permission")
-            requestUsbPermission(device)
-            throw FlashImageBackupException("USB permission is required for WL82 diagnostics")
+        val permitted = obtainUsbPermission(device, appendLog)
+        if (permitted.deviceName != device.deviceName) {
+            appendLog("Recovery USB re-enumerated: now ${permitted.deviceName}")
         }
-        appendLog("USB permission granted")
+        appendLog("USB permission granted for ${permitted.deviceName}")
         var transport: BotTransport? = null
         try {
             appendLog("Opening BOT mass-storage interface")
-            transport = BotTransport(Wl82AndroidUsb.open(manager, device))
+            transport = BotTransport(Wl82AndroidUsb.open(manager, permitted))
             val connector = Wl82RecoveryConnect(context, manager)
             val session = connector.connect(transport, readOnlyAfterLoader = true, log = appendLog)
             transport = session.transport
@@ -145,7 +140,7 @@ class Wl82DiagnosticsSession(private val context: Context) {
         }
     }
 
-    private fun waitForBootloader(previousNames: Set<String>, tick: () -> Unit): String {
+    private fun waitForBootloader(previousNames: Set<String>, tick: () -> Unit): UsbDevice {
         val deadline = SystemClock.elapsedRealtime() + 15_000
         var sawDisconnect = previousNames.isEmpty()
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -154,7 +149,7 @@ class Wl82DiagnosticsSession(private val context: Context) {
             if (devices.size > 1) throw FlashImageBackupException("Multiple recovery USB devices found. Connect only one.")
             if (devices.isEmpty()) sawDisconnect = true
             val device = devices.singleOrNull()
-            if (device != null && (sawDisconnect || device.deviceName !in previousNames)) return device.deviceName
+            if (device != null && (sawDisconnect || device.deviceName !in previousNames)) return device
             Thread.sleep(200)
         }
         throw FlashImageBackupException(

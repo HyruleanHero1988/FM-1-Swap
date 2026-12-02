@@ -703,6 +703,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (reuse != null) {
             appendLog("Reusing full flash backup ${reuse.displayTitle}; skipping another 1 MiB read.")
+            flashBackupNamePrompt = null
         }
         viewModelScope.launch {
             releaseHeld()
@@ -887,6 +888,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val reusable = if (skipping) flashImageBackups.findReusableForFlash(reuseIdentity) else null
         if (reusable != null) {
             appendLog("Reusing recent full flash backup ${reusable.displayTitle} (no second 1 MiB read).")
+            flashBackupNamePrompt = null
             reusable.bootloaderSummary?.let { lastBootloaderSummary = it }
             withContext(Dispatchers.IO) { ensureApplicationAfterRecovery(::appendLog) }
             return

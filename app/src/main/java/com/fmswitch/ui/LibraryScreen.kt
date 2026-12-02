@@ -213,6 +213,7 @@ fun LibraryScreen(model: AppViewModel) {
                             BasicText(entry.displayTitle.uppercase(), style = pixelText(12.sp, bold = true, color = theme.bright))
                         }
                         MonoText("${entry.platformKind.label}  ·  ${entry.sha256.take(12)}…", size = 12, dim = true)
+                        entry.bootloaderSummary?.let { MonoText(it, size = 12, dim = true) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PixelButton(
                                 if (entry.favorite) "STARRED" else "STAR",

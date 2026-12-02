@@ -6,11 +6,12 @@ import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.SystemClock
+import com.fmswitch.fm1kit.wl82.BootloaderAnalysisParser
 import com.fmswitch.fm1kit.wl82.BotTransport
 import com.fmswitch.fm1kit.wl82.FlashBackup
 import com.fmswitch.fm1kit.wl82.FlashBackupPlatform
+import com.fmswitch.fm1kit.wl82.FlashMutationGuard
 import com.fmswitch.fm1kit.wl82.FlashRestore
-import com.fmswitch.fm1kit.wl82.Fm1Protocol
 import com.fmswitch.fm1kit.wl82.ProtocolException
 import com.fmswitch.fm1kit.wl82.flashBackupPlatformFromRecovery
 import com.fmswitch.usb.Wl82AndroidMidi
@@ -32,10 +33,15 @@ class Wl82BackupSession(private val context: Context) {
         hasUsbPermission: (UsbDevice) -> Boolean,
         requestUsbPermission: (UsbDevice) -> Unit,
     ): FlashImageBackup {
+        Wl82ReadSafety.batteryGateMessage(context)?.let {
+            throw FlashImageBackupException(it)
+        }
         val total = FlashRestore.FLASH_SIZE.toLong()
         var transport: BotTransport? = null
         var midiHold: Closeable? = null
+        var wake: Wl82WakeLock? = null
         try {
+            wake = Wl82WakeLock(context)
             releaseHeldMidi()
             val previousNames = Wl82AndroidUsb.recoveryDevices(manager).map { it.deviceName }.toSet()
             midiHold = Wl82AndroidMidi.sendBootloaderReboot(context)
@@ -48,7 +54,13 @@ class Wl82BackupSession(private val context: Context) {
             }
             val opened = BotTransport(Wl82AndroidUsb.open(manager, device))
             transport = opened
-            val protocol = connectLoader(opened) { transport = it }
+            val connector = Wl82RecoveryConnect(context, manager)
+            val connected = connector.connect(opened, readOnlyAfterLoader = true) {}
+            transport = connected.transport
+            val protocol = connected.protocol
+            connected.mutationGuard?.let { FlashMutationGuard.assertNoFlashMutations(it.recordedOpcodes) }
+            val bootArea = readBootArea(protocol)
+            val bootloader = BootloaderAnalysisParser.analyzeBootArea(bootArea)
             val smkMarker = protocol.hasSmkTrimMarker()
             val platform = flashBackupPlatformFromRecovery(midiIdentity, smkMarker)
             if (expectedPlatform != FlashBackupPlatform.UNKNOWN &&
@@ -71,7 +83,8 @@ class Wl82BackupSession(private val context: Context) {
                 )
             }
             onProgress(total, total, "Verifying saved backup")
-            return store.publish(pending, hash, midiIdentity, platform)
+            connected.mutationGuard?.let { FlashMutationGuard.assertNoFlashMutations(it.recordedOpcodes) }
+            return store.publish(pending, hash, midiIdentity, platform, bootloader)
         } catch (error: ProtocolException) {
             throw FlashImageBackupException(error.message ?: "Flash backup failed", error)
         } catch (error: FlashImageBackupException) {
@@ -81,7 +94,20 @@ class Wl82BackupSession(private val context: Context) {
         } finally {
             runCatching { transport?.close() }
             runCatching { midiHold?.close() }
+            runCatching { wake?.close() }
         }
+    }
+
+    private fun readBootArea(protocol: com.fmswitch.fm1kit.wl82.Fm1Protocol): ByteArray {
+        val boot = ByteArray(FlashRestore.PROTECTED_SIZE)
+        var offset = 0
+        while (offset < boot.size) {
+            val length = minOf(256, boot.size - offset)
+            val block = protocol.readFlash(offset.toLong(), length)
+            block.copyInto(boot, offset)
+            offset += length
+        }
+        return boot
     }
 
     fun restore(
@@ -103,8 +129,10 @@ class Wl82BackupSession(private val context: Context) {
             }
             val opened = BotTransport(Wl82AndroidUsb.open(manager, device))
             transport = opened
-            val protocol = connectLoader(opened) { transport = it }
-            com.fmswitch.fm1kit.wl82.FlashRestore(protocol).run(
+            val connector = Wl82RecoveryConnect(context, manager)
+            val connected = connector.connect(opened, readOnlyAfterLoader = false) {}
+            transport = connected.transport
+            com.fmswitch.fm1kit.wl82.FlashRestore(connected.protocol).run(
                 image = image,
                 confirmedCapacity = FlashRestore.FLASH_SIZE.toLong(),
                 checkCancelled = {},
@@ -116,53 +144,6 @@ class Wl82BackupSession(private val context: Context) {
         } finally {
             runCatching { transport?.close() }
         }
-    }
-
-    private data class Session(val transport: BotTransport, val protocol: Fm1Protocol)
-
-    private fun connectLoader(initial: BotTransport, onTransport: (BotTransport) -> Unit): Fm1Protocol {
-        var session = Session(initial, Fm1Protocol(initial))
-        val identity = session.protocol.identify()
-        if (identity.needsLoader) {
-            val loaderBytes = context.assets.open(Fm1Protocol.LOADER_ASSET).use { it.readBytes() }
-            session.protocol.uploadLoader(loaderBytes) {}
-            try {
-                session.protocol.startLoader()
-            } catch (_: Exception) {
-                // Loader jump may drop USB before replying.
-            }
-            session.transport.close()
-            Thread.sleep(500)
-            session = reconnectProtocol()
-            onTransport(session.transport)
-        } else {
-            session.protocol.probeLoader()
-        }
-        session.protocol.flashInfo().requireFm1Nor()
-        return session.protocol
-    }
-
-    private fun reconnectProtocol(): Session {
-        val deadline = SystemClock.elapsedRealtime() + 15_000
-        var last: Exception? = null
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val device = Wl82AndroidUsb.recoveryDevices(manager).singleOrNull()
-            if (device != null && manager.hasPermission(device)) {
-                var bot: BotTransport? = null
-                try {
-                    bot = BotTransport(Wl82AndroidUsb.open(manager, device))
-                    val protocol = Fm1Protocol(bot)
-                    protocol.identify()
-                    protocol.probeLoader()
-                    return Session(bot, protocol)
-                } catch (error: Exception) {
-                    last = error
-                    runCatching { bot?.close() }
-                }
-            }
-            Thread.sleep(200)
-        }
-        throw FlashImageBackupException("Loader did not reconnect: ${last?.message ?: "device missing"}")
     }
 
     private fun waitForBootloader(previousNames: Set<String>, tick: () -> Unit): String {

@@ -20,6 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -65,6 +69,12 @@ fun SettingsScreen(model: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         ScreenHeader("SETUP")
+        model.lastBootloaderSummary?.let { summary ->
+            PixelPanel(title = "BOOTLOADER (LAST READ)") {
+                MonoText(summary, size = 14)
+                NoteText("From the most recent 1 MiB snapshot or USB diagnostics read.", size = 13)
+            }
+        }
         PixelPanel(title = "FULL FLASH BACKUPS") {
             NoteText(
                 "Older snapshots beyond the limit are removed automatically. Choose KEEP ALL to never delete. Starred backups are always kept.",
@@ -314,7 +324,18 @@ fun SettingsScreen(model: AppViewModel) {
             }
         }
         PixelPanel(title = "BUILD") {
-            MonoText("FM-1 SWAP  ${BuildConfig.VERSION_NAME}", size = 14)
+            var buildTaps by remember { mutableIntStateOf(0) }
+            MonoText(
+                "FM-1 SWAP  ${BuildConfig.VERSION_NAME}",
+                size = 14,
+                modifier = Modifier.clickable {
+                    buildTaps++
+                    if (buildTaps >= 7) {
+                        buildTaps = 0
+                        model.openUsbDiagnostics()
+                    }
+                },
+            )
             BasicText(
                 "▸ TIP ON KO-FI",
                 style = pixelText(11.sp, bold = true, color = theme.bright),

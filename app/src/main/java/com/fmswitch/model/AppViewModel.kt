@@ -166,6 +166,15 @@ sealed class VoiceRestore {
     val isRunning: Boolean get() = this is Writing
 }
 
+sealed class UsbDiagnosticsState {
+    data object Hidden : UsbDiagnosticsState()
+    data object Open : UsbDiagnosticsState()
+    data class Running(val lines: List<String> = emptyList()) : UsbDiagnosticsState()
+    data class Finished(val lines: List<String>, val bootloaderSummary: String?) : UsbDiagnosticsState()
+    data class Failed(val message: String, val lines: List<String>) : UsbDiagnosticsState()
+    val isRunning: Boolean get() = this is Running
+}
+
 sealed class BackupRestore {
     data object Idle : BackupRestore()
     data class Writing(val label: String, val fraction: Double) : BackupRestore()
@@ -313,6 +322,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var backupTick by mutableIntStateOf(0)
     var flashImageBackupTick by mutableIntStateOf(0)
     var flashBackupNamePrompt by mutableStateOf<FlashImageBackup?>(null)
+    var usbDiagnostics by mutableStateOf<UsbDiagnosticsState>(UsbDiagnosticsState.Hidden)
+    var lastBootloaderSummary by mutableStateOf<String?>(null)
     var pendingUsbPermission by mutableStateOf<android.hardware.usb.UsbDevice?>(null)
     var log by mutableStateOf<List<String>>(emptyList())
         private set
@@ -363,7 +374,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun theme(dark: Boolean): PhosphorTheme = settings.theme(dark).also { themeTick }
-    val isWriting: Boolean get() = job?.phase?.isRunning == true || voiceRestore.isRunning || backupRestore.isRunning
+    val isWriting: Boolean get() =
+        job?.phase?.isRunning == true || voiceRestore.isRunning || backupRestore.isRunning || usbDiagnostics.isRunning
     val needsSafetyNotice: Boolean get() = settings.acknowledgedNoticeVersion < SafetyNotice.VERSION
 
     private var transport: MidiTransport = UnavailableTransport
@@ -384,6 +396,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         configureTransport()
         restoreAppUpdate()
         refreshAppUpdate()
+        lastBootloaderSummary = flashImageBackups.items.firstOrNull()?.bootloaderSummary
     }
 
     fun bumpTheme() {
@@ -810,6 +823,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         settings.flashBackupKeepCount.takeIf { it > 0 }?.let { flashImageBackups.enforceKeepLimit(it) }
         flashImageBackups.reload()
         flashImageBackupTick++
+        entry.bootloaderSummary?.let { summary ->
+            lastBootloaderSummary = summary
+            appendLog("Bootloader: $summary")
+        }
         appendLog("Full flash backup saved: ${entry.displayTitle}.")
         queueFlashBackupNamePrompt(entry)
         scan(force = true)
@@ -835,6 +852,72 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFlashBackupFavorite(entry: FlashImageBackup) {
         flashImageBackups.setFavorite(entry.id, !entry.favorite)
         flashImageBackupTick++
+    }
+
+    fun openUsbDiagnostics() {
+        if (usbDiagnostics.isRunning || job?.phase?.isRunning == true) return
+        usbDiagnostics = UsbDiagnosticsState.Open
+    }
+
+    fun dismissUsbDiagnostics() {
+        if (usbDiagnostics.isRunning) return
+        usbDiagnostics = UsbDiagnosticsState.Hidden
+    }
+
+    val canEnterRecoveryViaMidi: Boolean
+        get() = settings.transportKind == TransportKind.USB_MIDI &&
+            identity != null &&
+            identity?.isLoader != true
+
+    fun runUsbDiagnostics(enterRecoveryViaMidi: Boolean) {
+        if (usbDiagnostics.isRunning) return
+        if (enterRecoveryViaMidi && !canEnterRecoveryViaMidi) {
+            usbDiagnostics = UsbDiagnosticsState.Failed(
+                "Connect the FM-1 or SMK-37 over USB in normal mode first, then try ENTER RECOVERY.",
+                emptyList(),
+            )
+            return
+        }
+        usbDiagnostics = UsbDiagnosticsState.Running()
+        val lines = mutableListOf<String>()
+        viewModelScope.launch {
+            try {
+                releaseHeld()
+                val session = Wl82DiagnosticsSession(getApplication())
+                val result = withContext(Dispatchers.IO) {
+                    session.run(
+                        logLine = { line ->
+                            synchronized(lines) {
+                                lines += line
+                                val snapshot = lines.toList()
+                                mainHandler.post { usbDiagnostics = UsbDiagnosticsState.Running(snapshot) }
+                            }
+                        },
+                        hasUsbPermission = { device -> usbManager().hasPermission(device) },
+                        requestUsbPermission = { device ->
+                            mainHandler.post { pendingUsbPermission = device }
+                            throw FlashImageBackupException("Waiting for USB permission for WL82 diagnostics")
+                        },
+                        enterRecoveryViaMidi = enterRecoveryViaMidi,
+                    )
+                }
+                result.bootloader?.summary?.let { lastBootloaderSummary = it }
+                usbDiagnostics = UsbDiagnosticsState.Finished(result.log, result.bootloader?.summary)
+                scan(force = true)
+            } catch (error: Exception) {
+                usbDiagnostics = UsbDiagnosticsState.Failed(
+                    error.message ?: "Diagnostics failed",
+                    synchronized(lines) { lines.toList() },
+                )
+            }
+        }
+    }
+
+    fun usbDiagnosticsLogText(): String = when (val state = usbDiagnostics) {
+        is UsbDiagnosticsState.Running -> state.lines.joinToString("\n")
+        is UsbDiagnosticsState.Finished -> state.lines.joinToString("\n")
+        is UsbDiagnosticsState.Failed -> state.lines.joinToString("\n")
+        else -> ""
     }
 
     fun restoreFlashImageBackup(entry: FlashImageBackup) {

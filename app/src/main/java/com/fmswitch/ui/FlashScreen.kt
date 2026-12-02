@@ -91,7 +91,10 @@ fun FlashScreen(model: AppViewModel) {
             }
             is FlashPhase.Failed -> PixelPanel(title = "STOPPED") {
                 MonoText(phase.message, size = 15)
-                if (phase.canResume) {
+                if (job.flashImageBackupFailed) {
+                    NoteText("The write did not start. A full 1 MiB snapshot is required unless you accept the risk.")
+                    PixelButton("FLASH WITHOUT BACKUP", prominent = true) { model.flashWithoutImageBackup() }
+                } else if (phase.canResume) {
                     PixelButton("RESUME", prominent = true) { model.resumeFlash() }
                 } else {
                     PixelButton("TRY AGAIN") { model.resumeFlash() }

@@ -68,6 +68,8 @@ fun LibraryScreen(model: AppViewModel) {
     @Suppress("UNUSED_EXPRESSION")
     model.backupTick
     @Suppress("UNUSED_EXPRESSION")
+    model.flashImageBackupTick
+    @Suppress("UNUSED_EXPRESSION")
     model.historyTick
     @Suppress("UNUSED_EXPRESSION")
     model.listTick
@@ -174,9 +176,49 @@ fun LibraryScreen(model: AppViewModel) {
                 }
             }
         }
+        if (model.flashImageBackups.items.isNotEmpty()) {
+            var exportFlashTarget by remember { mutableStateOf<com.fmswitch.model.FlashImageBackup?>(null) }
+            val exportFlash = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+                val target = exportFlashTarget ?: return@rememberLauncherForActivityResult
+                exportFlashTarget = null
+                if (uri == null) return@rememberLauncherForActivityResult
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    model.exportFlashImageBackup(target, out)
+                    message = "Exported full flash snapshot."
+                }
+            }
+            PixelPanel(title = "FULL FLASH BACKUPS") {
+                NoteText(
+                    "Complete 1 MiB snapshots read in recovery before each flash. Restore never writes the first 16 KiB (bootloader).",
+                )
+                model.flashImageBackups.items.forEach { entry ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(theme.surface)
+                            .padding(10.dp),
+                    ) {
+                        BasicText(entry.title.uppercase(), style = pixelText(12.sp, bold = true, color = theme.bright))
+                        MonoText("${entry.sha256.take(16)}…", size = 12, dim = true)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PixelButton("RESTORE", compact = true, prominent = true, enabled = connected && !model.isWriting) {
+                                model.restoreFlashImageBackup(entry)
+                            }
+                            PixelButton("EXPORT", compact = true) {
+                                exportFlashTarget = entry
+                                exportFlash.launch("fm1-flash-${entry.createdAt}.zip")
+                            }
+                            PixelButton("REMOVE", compact = true) { model.removeFlashImageBackup(entry) }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
         if (model.backups.items.isNotEmpty()) {
-            PixelPanel(title = "BACKUPS") {
-                NoteText("Saved automatically before a flash, when the firmware allows it.")
+            PixelPanel(title = "PRESET BACKUPS") {
+                NoteText("Presets, patterns, or editor data saved before a flash when the firmware allows it.")
                 model.backups.items.forEach { backup ->
                     Column(
                         Modifier
@@ -304,6 +346,10 @@ fun FlashConfirmSheet(
             if (model.identity?.isLoader == true) {
                 val label = if (model.isSmkMode) "SMK-37" else "FM-1"
                 NoteText("The $label is in its update loader, so this finishes that update.")
+            } else if (model.settings.transportKind == com.fmswitch.model.TransportKind.USB_MIDI) {
+                NoteText(
+                    "First, the app restarts the device into recovery and saves a verified 1 MiB flash snapshot on this phone. If that fails, the write stops unless you choose FLASH WITHOUT BACKUP.",
+                )
             }
             checkError?.let { MonoText(it, size = 14) }
             val autoBackup = model.identity?.supportsBaudGirlBackup == true || model.backupOffer.auto

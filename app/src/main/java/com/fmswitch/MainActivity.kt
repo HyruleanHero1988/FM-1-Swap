@@ -1,7 +1,13 @@
 package com.fmswitch
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -16,10 +22,24 @@ import com.fmswitch.ui.RootScreen
 
 class MainActivity : ComponentActivity() {
     private val model: AppViewModel by viewModels()
+    private val usbPermissionAction get() = "$packageName.USB_PERMISSION"
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != usbPermissionAction) return
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            model.onUsbPermissionResult(granted)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         leaveUsbDeviceClosed(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbReceiver, IntentFilter(usbPermissionAction), RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(usbReceiver, IntentFilter(usbPermissionAction))
+        }
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -36,6 +56,18 @@ class MainActivity : ComponentActivity() {
             }
             RootScreen(model)
         }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(usbReceiver) }
+        super.onDestroy()
+    }
+
+    fun requestUsbPermission(device: UsbDevice) {
+        val manager = getSystemService(UsbManager::class.java) ?: return
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val intent = PendingIntent.getBroadcast(this, 0, Intent(usbPermissionAction).setPackage(packageName), flags)
+        manager.requestPermission(device, intent)
     }
 
     override fun onNewIntent(intent: Intent) {

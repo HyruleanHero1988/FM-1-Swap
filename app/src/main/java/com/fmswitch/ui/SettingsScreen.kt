@@ -65,6 +65,23 @@ fun SettingsScreen(model: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         ScreenHeader("SETUP")
+        PixelPanel(title = "FULL FLASH BACKUPS") {
+            NoteText(
+                "Before each flash, FM-1 Swap can save a 1 MiB recovery snapshot (same approach as workeffortwaste/fm1-backup-restore, MIT). Older snapshots can be trimmed here; set 0 to keep all.",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0, 6, 12, 24, 48).forEach { count ->
+                    PixelButton(
+                        if (count == 0) "KEEP ALL" else "KEEP $count",
+                        compact = true,
+                        prominent = model.settings.flashBackupKeepCount == count,
+                    ) {
+                        model.settings.flashBackupKeepCount = count
+                        model.listTick++
+                    }
+                }
+            }
+        }
         PixelPanel(title = "SAFETY + RECOVERY") {
             MonoText(SafetyNotice.TEXT, size = 14)
             Spacer(Modifier.height(8.dp))

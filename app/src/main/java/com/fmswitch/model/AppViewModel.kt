@@ -57,6 +57,11 @@ import com.fmswitch.fm1kit.SimulatedOptions
 import com.fmswitch.fm1kit.UnavailableTransport
 import com.fmswitch.fm1kit.UpdateEvent
 import com.fmswitch.fm1kit.isOpen
+import com.fmswitch.fm1kit.wl82.FlashBackupCompatibility
+import com.fmswitch.fm1kit.wl82.FlashBackupPlatform
+import com.fmswitch.fm1kit.wl82.flashBackupCompatibility
+import com.fmswitch.fm1kit.wl82.flashBackupPlatformFromIdentity
+import com.fmswitch.fm1kit.wl82.FlashRestore
 import com.fmswitch.emu.EmulatorClock
 import com.fmswitch.emu.Fm1Engine
 import com.fmswitch.midi.AndroidMidiTransport
@@ -148,6 +153,9 @@ data class FlashJob(
     val phase: FlashPhase = FlashPhase.Preparing,
     /** Firmware this step replaces, one entry per step, captured when the flash starts. */
     val fromLabels: List<String> = emptyList(),
+    /** User chose to continue after a failed mandatory full-flash snapshot. */
+    val skipFlashImageBackup: Boolean = false,
+    val flashImageBackupFailed: Boolean = false,
 )
 
 sealed class VoiceRestore {
@@ -212,6 +220,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val catalogue = CatalogueStore(application)
     val history = FlashHistory(prefs)
     val backups = BackupStore(application)
+    val flashImageBackups = FlashImageBackupStore(application)
     private val tryLedger = TryLedger(
         initial = decodeTryVerdicts(prefs.getString(TRY_VERDICTS, null)),
         persist = { prefs.edit().putString(TRY_VERDICTS, encodeTryVerdicts(it)).apply() },
@@ -294,6 +303,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     var lastBackup by mutableStateOf<DeviceBackup?>(null)
         private set
     var backupTick by mutableIntStateOf(0)
+    var flashImageBackupTick by mutableIntStateOf(0)
+    var pendingUsbPermission by mutableStateOf<android.hardware.usb.UsbDevice?>(null)
     var log by mutableStateOf<List<String>>(emptyList())
         private set
     var transportName by mutableStateOf("")
@@ -665,6 +676,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun runFlash(startIndex: Int) {
         val current = job ?: return
         if (startIndex == 0) {
+            if (!current.skipFlashImageBackup) {
+                try {
+                    captureFlashImageBackup()
+                } catch (error: FlashImageBackupException) {
+                    appendLog("✕ ${error.message}")
+                    job = job?.copy(
+                        phase = FlashPhase.Failed(
+                            error.message ?: "Full flash backup failed",
+                            canResume = false,
+                        ),
+                        flashImageBackupFailed = true,
+                    )
+                    return
+                }
+            }
             try {
                 captureBackup()
             } catch (error: Exception) {
@@ -711,6 +737,117 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         appendLog("✓ Finished.")
         lastBackup?.let { appendLog("Backup kept on this phone: ${it.summary}.") }
     }
+
+    fun flashWithoutImageBackup() {
+        val current = job ?: return
+        if (!current.flashImageBackupFailed) return
+        job = current.copy(skipFlashImageBackup = true, flashImageBackupFailed = false, phase = FlashPhase.Preparing)
+        viewModelScope.launch { runFlash(0) }
+    }
+
+    fun removeFlashImageBackup(entry: FlashImageBackup) {
+        flashImageBackups.delete(entry)
+        flashImageBackupTick++
+    }
+
+    fun exportFlashImageBackup(entry: FlashImageBackup, destination: java.io.OutputStream) {
+        flashImageBackups.exportZip(entry, destination)
+    }
+
+    fun onUsbPermissionResult(granted: Boolean) {
+        usbPermissionWait?.invoke(granted)
+        usbPermissionWait = null
+        pendingUsbPermission = null
+    }
+
+    private var usbPermissionWait: ((Boolean) -> Unit)? = null
+
+    private suspend fun captureFlashImageBackup() {
+        val current = identity
+        if (current == null || current.isLoader) return
+        if (settings.transportKind != TransportKind.USB_MIDI) {
+            appendLog("Simulated transport: skipping full 1 MiB flash snapshot.")
+            return
+        }
+        releaseHeld()
+        val expected = when (effectiveDeviceFamily) {
+            DeviceFamilyKind.FM1 -> FlashBackupPlatform.FM1
+            DeviceFamilyKind.SMK37 -> FlashBackupPlatform.SMK37
+            DeviceFamilyKind.UNKNOWN -> FlashBackupPlatform.UNKNOWN
+        }
+        job = job?.copy(phase = FlashPhase.BackingUp(0, FlashRestore.FLASH_SIZE))
+        appendLog("Reading the full 1 MiB firmware flash twice (bootloader-safe snapshot). The device will restart into recovery.")
+        val session = Wl82BackupSession(getApplication())
+        val entry = withContext(Dispatchers.IO) {
+            session.capture(
+                store = flashImageBackups,
+                midiIdentity = current.text,
+                expectedPlatform = expected,
+                onProgress = { done, total, label ->
+                    mainHandler.post {
+                        if (job?.phase is FlashPhase.BackingUp) {
+                            job = job?.copy(phase = FlashPhase.BackingUp(done.toInt(), total.toInt()))
+                        }
+                        if (total > 0 && done % 65536 == 0L) appendLog("… $label ${(100 * done / total).toInt()}%")
+                    }
+                },
+                hasUsbPermission = { device -> usbManager().hasPermission(device) },
+                requestUsbPermission = { device ->
+                    mainHandler.post { pendingUsbPermission = device }
+                    throw FlashImageBackupException("Waiting for USB permission for recovery mode")
+                },
+            )
+        }
+        settings.flashBackupKeepCount.takeIf { it > 0 }?.let { flashImageBackups.enforceKeepLimit(it) }
+        flashImageBackups.reload()
+        flashImageBackupTick++
+        appendLog("Full flash backup saved (${entry.platformKind.label}, SHA-256 ${entry.sha256.take(12)}…).")
+        scan(force = true)
+    }
+
+    fun restoreFlashImageBackup(entry: FlashImageBackup) {
+        val connected = identity?.text
+        val target = flashBackupPlatformFromIdentity(connected)
+        when (flashBackupCompatibility(entry.platformKind, target)) {
+            FlashBackupCompatibility.INCOMPATIBLE -> {
+                backupRestore = BackupRestore.Failed(
+                    "This backup is for ${entry.platformKind.label}. The connected device looks like ${target.label}.",
+                )
+                return
+            }
+            else -> Unit
+        }
+        backupRestore = BackupRestore.Writing(entry.title, 0.0)
+        viewModelScope.launch {
+            try {
+                releaseHeld()
+                val session = Wl82BackupSession(getApplication())
+                withContext(Dispatchers.IO) {
+                    session.restore(
+                        store = flashImageBackups,
+                        entry = entry,
+                        onProgress = { done, total, _ ->
+                            val fraction = if (total == 0L) 0.0 else done.toDouble() / total
+                            mainHandler.post { backupRestore = BackupRestore.Writing(entry.title, fraction) }
+                        },
+                        hasUsbPermission = { device -> usbManager().hasPermission(device) },
+                        requestUsbPermission = { device ->
+                            mainHandler.post { pendingUsbPermission = device }
+                            throw FlashImageBackupException("Waiting for USB permission for recovery restore")
+                        },
+                    )
+                }
+                backupRestore = BackupRestore.Succeeded
+                scan(force = true)
+            } catch (error: Exception) {
+                backupRestore = BackupRestore.Failed(error.message ?: "Restore failed")
+            }
+        }
+    }
+
+    private fun usbManager() =
+        getApplication<Application>().getSystemService(android.hardware.usb.UsbManager::class.java)
+            ?: throw FlashImageBackupException("USB is unavailable")
 
     private suspend fun captureBackup() {
         val current = identity

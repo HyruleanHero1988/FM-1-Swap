@@ -417,7 +417,8 @@
         <p>The sheet can check whether the firmware starts on the virtual FM-1. <span class="mono">SKIP CHECK</span> writes without waiting for that. A firmware that already failed the check still shows the red warning.</p>
         <p>Stay on that screen until it finishes. If the cable comes out after the FM-1 has restarted into its update loader, plug it back in and press <span class="mono">RESUME</span>. If it never got that far, the FM-1 should still start as it did before.</p>
         <p>Some firmwares have to be installed by way of the official firmware first. The sheet says so when the official firmware is not saved yet. <span class="mono">ALWAYS VIA OFFICIAL FIRMWARE</span> under SETUP makes every install take that path.</p>
-        <p>Switching to a different firmware can erase projects and samples. When this app can take a backup, it does that before the write and will not start the write if the backup fails. When it cannot, you have to confirm that you already backed up in that firmware's own editor.</p>
+        <p>Before the write, FM-1 Swap restarts the device into recovery and saves a verified 1&nbsp;MiB flash snapshot on the phone. If that fails, the write stops unless you choose <span class="mono">FLASH WITHOUT BACKUP</span> (not offered by default). USB permission for recovery mode is required once per session.</p>
+        <p>Switching to a different firmware can erase projects and samples. Preset/editor backups still run when the firmware allows. When they cannot, you confirm that you already backed up in that firmware's own editor.</p>
         <div class="shots">
           <figure>
             <img src="https://github.com/HyruleanHero1988/FM-1-Swap/releases/download/v0.5.0/flashed.jpg" alt="The flash finished screen for Rainbow Mode, saying the FM-1 now reports FM-1_911.">
@@ -428,13 +429,15 @@
 
       <section id="backups">
         <h2>Backups</h2>
-        <p>Before a write, when the running firmware allows it, FM-1 Swap saves a copy on the phone.</p>
+        <p>Under SAVED you will find two kinds of backup.</p>
+        <p><strong>Full flash backups</strong> are complete 1&nbsp;MiB images read in recovery before each flash. They appear newest first, with date, device family (FM-1 or SMK-37), and the M-UPGRADE identity when known. <span class="mono">RESTORE</span> reprograms application flash only: the first 16&nbsp;KiB (bootloader) is never written. FM-1 and SMK-37 images are not interchangeable. <span class="mono">EXPORT</span> saves a ZIP you can keep outside the app. SETUP controls how many snapshots to keep on the phone (0 keeps all).</p>
+        <p><strong>Preset / editor backups</strong> are taken when the running firmware allows:</p>
         <ul>
           <li>FM-1+VA, the Baud Girl range, gives its 128 presets and 16 patterns, plus a copy of the firmware if that file is already on the phone.</li>
           <li>Felucca gives the music now playing, the projects, your presets, settings, and samples. The FM6 voice bank is included only when that firmware lists it. If you already keep Felucca's own backup, hold onto that too.</li>
           <li>SLOOP gives the projects, presets, FM6 bank, samples, and settings.</li>
         </ul>
-        <p>RESTORE writes that backup back. Keep the cable connected, and stop playback on the FM-1. A restore replaces what the instrument is holding. Official V15, the update loader, and firmwares that never answer a backup request do not get an automatic copy. Those ask you to confirm you have backed up yourself.</p>
+        <p>RESTORE on those rows writes presets or editor data back over USB MIDI. Keep the cable connected. SMK-37 preset dump before flash is not implemented yet: use the firmware's own editor for SMK user data.</p>
       </section>
 
       <section id="recovery">

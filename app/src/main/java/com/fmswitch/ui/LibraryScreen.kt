@@ -160,7 +160,7 @@ fun LibraryScreen(model: AppViewModel) {
                 }
                 MonoText("${item.version}  ·  ${item.product}  ·  ${formattedBytes(item.size)}", size = 13, dim = true)
                 model.history.lastFor(item)?.let { installed ->
-                    MonoText(lastInstalledMarker(installed, item.version), size = 13)
+                    MonoText(lastInstalledMarker(installed, item.version), size = 13, dim = true)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

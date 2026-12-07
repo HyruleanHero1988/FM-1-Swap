@@ -204,7 +204,7 @@ fun CatalogueScreen(model: AppViewModel) {
                         CatalogueBlurb.line(entry)?.let { MonoText(it, size = 12, dim = true, maxLines = 2) }
                         MonoText("${entry.author ?: "unknown"}  ·  ${entry.version ?: ""}", size = 13, dim = true)
                         model.history.lastFor(entry)?.let { installed ->
-                            MonoText(lastInstalledMarker(installed, entry.version), size = 13)
+                            MonoText(lastInstalledMarker(installed, entry.version), size = 13, dim = true)
                         }
                         if (!smk) {
                             Spacer(Modifier.height(4.dp))
@@ -283,7 +283,7 @@ fun FirmwareDetail(model: AppViewModel, entry: CatalogueEntry, onBack: () -> Uni
         BasicText(entry.name.uppercase(), style = pixelText(24.sp, bold = true, color = theme.bright, glow = true))
         MonoText("${entry.author ?: ""}  ·  ${entry.version ?: ""}  ·  ${entry.product ?: ""}", size = 14, dim = true)
         model.history.lastFor(entry)?.let { installed ->
-            MonoText(lastInstalledMarker(installed, entry.version), size = 14)
+            MonoText(lastInstalledMarker(installed, entry.version), size = 14, dim = true)
         }
         FirmwarePhoto(
             url = entry.photoURL,

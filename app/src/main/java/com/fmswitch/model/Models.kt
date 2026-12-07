@@ -635,7 +635,7 @@ class FlashHistory(private val prefs: SharedPreferences) {
         }.orEmpty()
     }
 
-    fun lastInstall(matching: String): FlashRecord? = records.firstOrNull()?.takeIf { it.product == matching }
+    fun lastInstall(matching: String): FlashRecord? = lastInstallFromHistory(records, matching)
 
     fun lastFor(entry: CatalogueEntry): FlashRecord? =
         lastInstalledRecord(records, entry.id, entry.sha256, entry.name, entry.version)
@@ -644,19 +644,33 @@ class FlashHistory(private val prefs: SharedPreferences) {
         lastInstalledRecord(records, item.catalogueID, item.sha256, item.name, item.version)
 
     fun record(item: StoredFirmware) {
-        records = (listOf(
-            FlashRecord(
-                name = item.name,
-                version = item.version,
-                product = item.product,
-                date = System.currentTimeMillis(),
-                catalogueID = item.catalogueID,
-                sha256 = item.sha256,
-            ),
-        ) + records).take(30)
+        records = mergeFlashRecord(records, item)
         prefs.edit().putString("flashHistory", json.encodeToString(records)).apply()
     }
 }
+
+/** Newest flash overall, only when it matches the device product the synth is reporting. */
+internal fun lastInstallFromHistory(records: List<FlashRecord>, matching: String): FlashRecord? =
+    records.firstOrNull()?.takeIf { it.product == matching }
+
+internal fun mergeFlashRecord(
+    records: List<FlashRecord>,
+    item: StoredFirmware,
+    now: Long = System.currentTimeMillis(),
+): List<FlashRecord> = (
+    listOf(
+        FlashRecord(
+            name = item.name,
+            version = item.version,
+            product = item.product,
+            date = now,
+            catalogueID = item.catalogueID,
+            sha256 = item.sha256,
+        ),
+    ) + records
+    ).take(FLASH_HISTORY_LIMIT)
+
+private const val FLASH_HISTORY_LIMIT = 30
 
 /**
  * The newest flash of this firmware. A catalogue id wins, then the file hash, then an older

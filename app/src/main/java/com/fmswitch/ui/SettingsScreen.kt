@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fmswitch.BuildConfig
 import com.fmswitch.catalogue.DeviceUiMode
+import com.fmswitch.catalogue.FmdbFeed
 import com.fmswitch.catalogue.SafetyNotice
 import com.fmswitch.fm1kit.DeviceFamilyKind
 import com.fmswitch.model.Appearance
@@ -322,10 +323,11 @@ fun SettingsScreen(model: AppViewModel) {
             MonoText("FM-1 Swap for the M-VAVE FM-1. Not affiliated with M-VAVE.", size = 14)
             Spacer(Modifier.height(10.dp))
             MonoText("THE LIST", size = 13, dim = true)
-            NoteText("The firmware list is assembled from the FM-1 Firmware Hub by zvenson, Benny Sparra's fm1-editor.com, and RedtailWorks. Each firmware is its author's. A row names them and links their page. Pictures come from that project's own page, from the hub, or from fm1-editor.com. Official V15 is M-VAVE's, Apache-2.0, unmodified from fm1_open.")
+            NoteText("The firmware list is assembled from the FM-1 Firmware Hub by zvenson, Benny Sparra's fm1-editor.com, RedtailWorks, and FMDB by u/stanleygurvich. Each firmware is its author's. A row names them and links their page. Pictures come from that project's own page, from the hub, from fm1-editor.com, or from FMDB. Official V15 is M-VAVE's, Apache-2.0, unmodified from fm1_open.")
             CreditLink("FIRMWARE HUB", "https://thefirmwarehub.com")
             CreditLink("FM1-EDITOR.COM", "https://fm1-editor.com/firmware/")
             CreditLink("REDTAILWORKS", "https://rustypawz.github.io/fm1-HYP1/")
+            CreditLink("FMDB (${FmdbFeed.CREDIT_USER})", FmdbFeed.SITE_URL)
             CreditLink("FM1_OPEN", "https://github.com/m-vave/fm1_open")
             Spacer(Modifier.height(10.dp))
             MonoText("PATCHES", size = 13, dim = true)

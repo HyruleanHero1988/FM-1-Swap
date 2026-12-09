@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.fmswitch.catalogue.AboutOverlay
 import com.fmswitch.catalogue.DeviceUiMode
 import com.fmswitch.catalogue.CatalogueBuilder
+import com.fmswitch.catalogue.FmdbFeed
 import com.fmswitch.catalogue.CatalogueEntry
 import com.fmswitch.catalogue.CatalogueRank
 import com.fmswitch.catalogue.FirmwareKind
@@ -503,7 +504,7 @@ class CatalogueStore(private val context: Context) {
         errorMessage = null
         try {
             val previous = catalogue?.entries.orEmpty()
-            val (hubText, editorHtml, redtailHtml, smkHtml) = coroutineScope {
+            val (hubText, editorHtml, redtailHtml, smkHtml, fmdbText) = coroutineScope {
                 val hub = async(Dispatchers.IO) {
                     runCatching { String(fetchBytes(HubFeed.DEFAULT_URL), Charsets.UTF_8) }.getOrNull()
                 }
@@ -516,9 +517,13 @@ class CatalogueStore(private val context: Context) {
                 val smk = async(Dispatchers.IO) {
                     runCatching { String(fetchBytes(SmkFeed.DEFAULT_URL), Charsets.UTF_8) }.getOrNull()
                 }
-                listOf(hub.await(), editor.await(), redtail.await(), smk.await())
+                val fmdb = async(Dispatchers.IO) {
+                    runCatching { String(fetchBytes(FmdbFeed.DEFAULT_URL), Charsets.UTF_8) }.getOrNull()
+                }
+                listOf(hub.await(), editor.await(), redtail.await(), smk.await(), fmdb.await())
             }
             val hub = hubText?.let { runCatching { HubFeed.decode(it) }.getOrNull() }
+            val fmdb = fmdbText?.let { runCatching { FmdbFeed.decode(it) }.getOrNull() }
             val editor = editorHtml?.let { runCatching { EditorListing.parse(it) }.getOrNull() }
             val redtail = redtailHtml?.let { runCatching { RedtailListing.parse(it) }.getOrNull() }
             val smkFresh = smkHtml?.let { runCatching { SmkFeed.parsePage(it) }.getOrNull() }
@@ -527,6 +532,7 @@ class CatalogueStore(private val context: Context) {
             if (editor == null || editor.entries.isEmpty()) problems += "fm1-editor.com couldn't be read."
             if (redtail == null || redtail.entries.isEmpty()) problems += "The RedtailWorks pack couldn't be read."
             if (smkFresh == null || smkFresh.isEmpty()) problems += "The SMK-37 install page couldn't be read."
+            if (fmdb == null || fmdb.entries.isEmpty()) problems += "FMDB couldn't be read."
             if (hub == null && (editor == null || editor.entries.isEmpty())) {
                 error("Couldn't reach the firmware hub or fm1-editor.com.")
             }
@@ -548,11 +554,18 @@ class CatalogueStore(private val context: Context) {
                 }
             }
             val hubEntries = hub?.second.orEmpty().filterNot { it.isOfficial || it.id == "mvave-official" }
-            val merged = CatalogueBuilder.merge(
+            var merged = CatalogueBuilder.merge(
                 listOf(officialCatalogueEntry()) + hubEntries,
                 editor?.entries.orEmpty(),
                 redtail = redtail?.entries.orEmpty(),
             )
+            if (fmdb != null && fmdb.entries.isNotEmpty()) {
+                merged = FmdbFeed.fm1Entries(FmdbFeed.merge(merged, fmdb.entries))
+                val fmdbSmk = FmdbFeed.smkEntries(fmdb.entries)
+                if (fmdbSmk.isNotEmpty()) {
+                    smkEntries = FmdbFeed.merge(smkEntries, fmdbSmk)
+                }
+            }
             catalogue = MergedCatalogue(hub?.first, merged, problems)
             if (problems.isNotEmpty()) errorMessage = problems.joinToString(" ")
             onUpdate()

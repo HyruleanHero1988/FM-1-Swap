@@ -13,9 +13,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.FileNotFoundException
-import java.net.HttpURLConnection
+import com.fmswitch.net.openHttpGet
+import com.fmswitch.net.readHttpBody
 import java.net.URI
-import java.net.URL
 
 @Serializable
 data class CatalogueLink(val label: String, val url: String) {
@@ -261,20 +261,11 @@ fun catalogueListUpdated(errorMessage: String?): Boolean {
 }
 
 fun fetchBytes(url: String, maxBytes: Int? = null): ByteArray {
-    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 20_000
-        readTimeout = 60_000
-        instanceFollowRedirects = true
-        requestMethod = "GET"
-        setRequestProperty("User-Agent", "FM-1-Swap/0.2")
-        if (url.contains("api.github.com")) {
-            setRequestProperty("Accept", "application/vnd.github+json")
-            val token = System.getenv("GITHUB_TOKEN") ?: System.getenv("GH_TOKEN")
-            if (!token.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer $token")
-            }
-        }
-    }
+    val connection = openHttpGet(
+        url = url,
+        userAgent = "FM-1-Swap/0.2",
+        followRedirects = true,
+    )
     try {
         val code = try {
             connection.responseCode
@@ -282,19 +273,7 @@ fun fetchBytes(url: String, maxBytes: Int? = null): ByteArray {
             404
         }
         if (code !in 200..299) throw MissingPackage(code)
-        connection.inputStream.use { input ->
-            if (maxBytes == null) return input.readBytes()
-            val out = java.io.ByteArrayOutputStream(maxBytes.coerceAtMost(64 * 1024))
-            val buf = ByteArray(8192)
-            var total = 0
-            while (total < maxBytes) {
-                val n = input.read(buf, 0, minOf(buf.size, maxBytes - total))
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                total += n
-            }
-            return out.toByteArray()
-        }
+        return readHttpBody(connection, maxBytes)
     } finally {
         connection.disconnect()
     }

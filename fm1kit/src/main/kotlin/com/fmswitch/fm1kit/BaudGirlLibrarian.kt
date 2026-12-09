@@ -137,40 +137,29 @@ class BaudGirlLibrarian(
         connection: MidiConnection,
         message: ByteArray,
         accept: (BaudGirlSysex.Reply) -> Boolean,
-    ): BaudGirlSysex.Reply {
-        repeat(attempts) { attempt ->
-            coroutineContext.ensureActive()
-            if (connection.isLost) throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
-            connection.drain()
-            try {
-                connection.send(message)
-            } catch (_: Exception) {
-                throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
-            }
-            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-            while (System.nanoTime() < deadline) {
-                val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)
-                val sysex = connection.receive(remaining) ?: continue
-                val decoded = runCatching { BaudGirlSysex.decodeReply(sysex) }.getOrNull() ?: continue
-                if (accept(decoded)) {
-                    if (decoded.status == 2 && attempt < attempts - 1) break
-                    return decoded
+    ): BaudGirlSysex.Reply =
+        connection.transactSysex(
+            timeoutMs = timeoutMs,
+            attempts = attempts,
+            beforeAttempt = {
+                if (connection.isLost) throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
+            },
+            send = {
+                try {
+                    connection.send(message)
+                } catch (_: Exception) {
+                    throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
                 }
-            }
-        }
-        throw FM1UpdateError.BackupFailed("the FM-1 didn't answer")
-    }
+            },
+            parse = { sysex -> runCatching { BaudGirlSysex.decodeReply(sysex) }.getOrNull() },
+            accept = accept,
+            retryAfterMatch = { decoded, attempt -> decoded.status == 2 && attempt < attempts - 1 },
+        ) ?: throw FM1UpdateError.BackupFailed("the FM-1 didn't answer")
 
-    private suspend fun waitReply(connection: MidiConnection): BaudGirlSysex.Reply {
-        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-        while (System.nanoTime() < deadline) {
-            val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)
-            val sysex = connection.receive(remaining) ?: continue
-            val decoded = runCatching { BaudGirlSysex.decodeReply(sysex) }.getOrNull() ?: continue
-            return decoded
-        }
-        throw FM1UpdateError.BackupFailed("the FM-1 didn't answer a pattern write")
-    }
+    private suspend fun waitReply(connection: MidiConnection): BaudGirlSysex.Reply =
+        connection.receiveMatching(timeoutMs) { sysex ->
+            runCatching { BaudGirlSysex.decodeReply(sysex) }.getOrNull()
+        } ?: throw FM1UpdateError.BackupFailed("the FM-1 didn't answer a pattern write")
 
     companion object {
         fun bankFromMemory(replies: List<ByteArray>): BaudGirlPatternBank {

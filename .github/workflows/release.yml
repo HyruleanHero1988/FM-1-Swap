@@ -1,0 +1,204 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.8.0). Tag will be v{version}."
+        required: true
+        type: string
+      ref:
+        description: "Branch or commit to build (default main)"
+        required: false
+        default: main
+        type: string
+      publish_debug:
+        description: "Also refresh the android-debug pre-release with the latest debug APK"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+
+      - name: Resolve release version
+        id: meta
+        env:
+          DISPATCH_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$DISPATCH_VERSION" ]; then
+            version="$DISPATCH_VERSION"
+          else
+            version="${GITHUB_REF#refs/tags/v}"
+          fi
+          version="${version#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "Version must look like 0.7.0 or 1.0.0-beta.1 (got: $version)" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Vendor binaries and drop leftover iOS sources
+        run: |
+          chmod +x gradlew scripts/vendor-binaries.sh scripts/make-icon.py || true
+          STRIP_IOS=1 bash scripts/vendor-binaries.sh
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Bake firmware catalogue if missing
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          out=app/src/main/assets/catalogue/snapshot.json
+          if [ -s "$out" ]; then
+            echo "Catalogue snapshot already present ($(wc -c < "$out") bytes)."
+            exit 0
+          fi
+          mkdir -p "$(dirname "$out")"
+          BAKE_CATALOGUE=true ./gradlew :app:testDebugUnitTest --tests com.fmswitch.catalogue.BakeCatalogue --stacktrace --no-daemon
+          test -s "$out"
+
+      - name: Rust toolchain for the native emulator
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: fm1-native-${{ runner.os }}-${{ hashFiles('native/fm1-jni/Cargo.lock', 'native/fm1-jni/src/**', 'native/patches/**', 'scripts/build-fm1-native.sh') }}
+          restore-keys: fm1-native-${{ runner.os }}-
+
+      - name: Build the native FM-1 emulator
+        run: |
+          bash scripts/build-fm1-native.sh
+          test -s app/src/main/jniLibs/arm64-v8a/libfm1emu.so
+          test -s app/src/main/jniLibs/x86_64/libfm1emu.so
+
+      - name: Native emulator tests
+        run: |
+          cargo test --release --manifest-path native/fm1-jni/Cargo.toml --target-dir native/target
+          cargo build --release --manifest-path native/fm1-jni/Cargo.toml --target-dir native/target
+          cargo test -p fm1-core --manifest-path native/fm1-emu-src/Cargo.toml --target-dir native/target-core-test
+
+      - name: Protocol tests
+        run: ./gradlew :fm1kit:test :app:testDebugUnitTest --stacktrace --no-daemon
+
+      - name: Assemble release APK
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: ${{ steps.meta.outputs.version }}
+        run: ./gradlew :app:assembleRelease --stacktrace --no-daemon
+
+      - name: Check and publish the release APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/release/app-release.apk FM-1-Swap.apk
+          python3 - << 'PY'
+          import base64, os, pathlib
+          src = pathlib.Path("release/screenshots")
+          dst = pathlib.Path(os.environ["RUNNER_TEMP"]) / "screenshots"
+          dst.mkdir(parents=True, exist_ok=True)
+          root = src / "pieces"
+          names = sorted(p.name for p in root.iterdir() if p.is_dir())
+          if names != ["before-you-start", "firmware-list", "flashed"]:
+              raise SystemExit(f"expected the three screenshots, found {names}")
+          for name in names:
+              text = "".join(
+                  p.read_text()
+                  for p in sorted((root / name).glob("*.txt"), key=lambda p: int(p.stem))
+              )
+              jpg = base64.b64decode(text)
+              if not jpg.startswith(b"\xff\xd8"):
+                  raise SystemExit(f"{name} is not a jpeg")
+              (dst / f"{name}.jpg").write_bytes(jpg)
+              print(f"decoded {name}.jpg ({len(jpg)} bytes)")
+          PY
+          badging=$(${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/35.0.0/aapt dump badging FM-1-Swap.apk)
+          echo "$badging" | grep -q "package: name='com.fmswitch' "
+          if echo "$badging" | grep -q "application-debuggable"; then
+            echo "Release APK is debuggable." >&2
+            exit 1
+          fi
+          title="FM-1 Swap ${RELEASE_VERSION}"
+          shots=("$RUNNER_TEMP"/screenshots/*.jpg)
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file release/NOTES.md --latest
+            gh release upload "$RELEASE_TAG" FM-1-Swap.apk "${shots[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$RELEASE_TAG" FM-1-Swap.apk "${shots[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$title" \
+              --notes-file release/NOTES.md \
+              --latest
+          fi
+
+      - name: Assemble debug APK
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_debug
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 0.1.${{ github.run_number }}
+        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+
+      - name: Publish debug APK on Releases
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_debug
+        run: cp app/build/outputs/apk/debug/app-debug.apk FM-1-Swap-debug.apk
+
+      - name: Upload debug pre-release
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_debug
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-debug
+          name: Android debug APK
+          body: |
+            Debug build only (package com.fmswitch.debug, debuggable). The install to share is the release APK on the latest version tag.
+
+            Built from `${{ github.sha }}` (versionCode ${{ github.run_number }}).
+          files: FM-1-Swap-debug.apk
+          fail_on_unmatched_files: true
+          make_latest: false
+
+      - name: Drop the previous debug filename
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_debug
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release delete-asset android-debug FM-SWITCH-debug.apk --yes --repo "$GITHUB_REPOSITORY" || true

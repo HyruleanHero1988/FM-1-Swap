@@ -169,7 +169,7 @@ fun CatalogueScreen(model: AppViewModel) {
                     model.settings.curatedOnly ->
                         "Nothing in your favorites matches. Turn FAVORITES off to search the whole list."
                     kind == FirmwareKind.NEW_CHIP ->
-                        "No firmware in this list is confirmed to save on a newer FM-1 yet. Press REFRESH for the hub's latest data, or press ALL."
+                        "No firmware here is confirmed to save on a newer FM-1 yet. Only the Firmware Hub's chip field counts as confirmed; FMDB does not track this. Press REFRESH for the hub's latest data, or press ALL."
                     kind != FirmwareKind.ALL ->
                         "No firmwares in this group. Press ALL, or clear the search."
                     smk ->

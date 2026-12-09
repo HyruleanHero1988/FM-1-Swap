@@ -8,7 +8,8 @@ The hub asks apps to read catalog.json at most once a day with a User-Agent that
 are (https://thefirmwarehub.com/kb/#catalog), so keep a copy and pass it in when re-running.
 The list is CC BY 4.0: "Firmware list: The Firmware Hub - https://thefirmwarehub.com".
 
-The hub reads a `chip` value out of every package it lists:
+FMDB's feed.json has no structured newer-chip field (checked against relay-fm1-feed); this
+script only imports the hub. The hub reads a `chip` value out of every package it lists:
     new  knows the newer flash chip 0xB36014          -> "works"
     old  knows only the first units' chip 0x856014    -> "bricks" (saves lost, updates often refused)
     any  does not check the chip, hub has not tried   -> "unknown" (never counted as safe)

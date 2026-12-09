@@ -139,6 +139,24 @@ class FmdbFeedTest {
     }
 
     @Test
+    fun mergeNeverOverridesNewerChipMarks() {
+        val hub = CatalogueEntry(
+            id = "sloop",
+            name = "SLOOP",
+            newChip = NewChipSupport.BRICKS,
+            links = listOf(CatalogueLink("Source code", "https://github.com/isod89/sloop-fm1")),
+        )
+        val fmdb = CatalogueEntry(
+            id = "fmdb-isod89-sloop-fm1",
+            name = "SLOOP",
+            newChip = NewChipSupport.WORKS,
+            links = listOf(CatalogueLink("Source code", "https://github.com/isod89/sloop-fm1")),
+        )
+        val merged = FmdbFeed.merge(listOf(hub), listOf(fmdb)).single()
+        assertEquals(NewChipSupport.BRICKS, merged.newChip)
+    }
+
+    @Test
     fun appendsFmdbOnlyListingsWithPackages() {
         val fmdb = FmdbFeed.decode(sample).entries.single { it.name == "Link Only" }
         assertNull(fmdb.packageURL)

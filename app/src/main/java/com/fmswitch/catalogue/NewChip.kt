@@ -60,6 +60,10 @@ enum class NewChipSupport(val id: String) {
  *
  * `scripts/update-newchip.py` rewrites the file from the hub's catalog.json. A maintainer can add or change a
  * line by hand: `{"sha256": "...", "status": "bricks", "source": "link to the report"}`.
+ *
+ * [FmdbFeed] enriches catalogue metadata but does **not** set [CatalogueEntry.newChip]: FMDB's `feed.json` has no
+ * `chip` or JEDEC field (only prose in some release notes). The Firmware Hub's `chip` field and this overlay are
+ * the only automated sources; unknown stays unknown.
  */
 object NewChipOverlay {
     const val ASSET_PATH = "catalogue/newchip.json"

@@ -243,7 +243,7 @@ fun CatalogueScreen(model: AppViewModel) {
             shipped?.hubUpdated != null ->
                 NoteText("Updated ${shipped.hubUpdated}. REFRESH gets a newer one.")
             else ->
-                NoteText("Screenshots come from each firmware's own page.")
+                NoteText("Screenshots come from each firmware's own page. Metadata also from FMDB (u/stanleygurvich); REFRESH pulls its feed.json.")
         }
     }
 }

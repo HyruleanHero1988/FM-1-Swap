@@ -21,15 +21,18 @@ class BakeCatalogue {
         val hubText = readOrFetch("/tmp/fm-cat/catalog.json", HubFeed.DEFAULT_URL)
         val editorHtml = readOrFetch("/tmp/fm-cat/editor.html", EditorListing.DEFAULT_URL)
         val redtailHtml = readOrFetch("/tmp/fm-cat/redtail.html", RedtailListing.DEFAULT_URL)
+        val fmdbText = readOrFetch("/tmp/fm-cat/fmdb.json", FmdbFeed.DEFAULT_URL)
         val hub = HubFeed.decode(hubText)
         val editor = EditorListing.parse(editorHtml)
         val redtail = RedtailListing.parse(redtailHtml)
+        val fmdb = FmdbFeed.decode(fmdbText)
         val hubEntries = hub.second.filterNot { it.isOfficial || it.id == "mvave-official" }
-        val merged = CatalogueBuilder.merge(
+        var merged = CatalogueBuilder.merge(
             listOf(officialCatalogueEntry()) + hubEntries,
             editor.entries,
             redtail = redtail.entries,
         )
+        merged = FmdbFeed.fm1Entries(FmdbFeed.merge(merged, fmdb.entries))
         val previousFile = File(moduleRoot(), "src/main/assets/${MergedCatalogue.ASSET_PATH}")
         val previous = if (previousFile.isFile) {
             Json { ignoreUnknownKeys = true }

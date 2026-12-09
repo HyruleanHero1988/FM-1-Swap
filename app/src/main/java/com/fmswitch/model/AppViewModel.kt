@@ -33,6 +33,7 @@ import com.fmswitch.fm1kit.BaudGirlLibrarian
 import com.fmswitch.fm1kit.BaudGirlSnapshot
 import com.fmswitch.fm1kit.EditorArchive
 import com.fmswitch.fm1kit.EditorBackupKind
+import com.fmswitch.fm1kit.FlashBackupGate
 import com.fmswitch.fm1kit.EditorLibrarian
 import com.fmswitch.fm1kit.mightHaveEditorBackup
 import com.fmswitch.fm1kit.ConnectionTone
@@ -714,10 +715,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun captureBackup() {
         val current = identity
-        if (current == null || current.isLoader) {
+        if (current?.isLoader == true) {
             appendLog("Nothing to back up. The FM-1 is in its update loader.")
             return
         }
+        FlashBackupGate.identityRefusal(current)?.let { throw it }
         job = job?.copy(phase = FlashPhase.BackingUp(0, 1))
         val snapshot: BaudGirlSnapshot?
         val archive: EditorArchive?

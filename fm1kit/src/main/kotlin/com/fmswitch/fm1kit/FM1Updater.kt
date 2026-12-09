@@ -106,7 +106,7 @@ class FM1Updater(
             device.identity.hardwareModel,
             package_.identity.model,
             options.allowSiblingSmkModels,
-        ) || capability?.family == FM1Capability.FM1_FAMILY
+        )
         if (!modelsOk) {
             throw FM1UpdateError.ModelMismatch(device.identity.text, package_.product)
         }

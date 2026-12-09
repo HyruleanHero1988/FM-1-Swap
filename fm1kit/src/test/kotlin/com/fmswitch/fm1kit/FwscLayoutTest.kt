@@ -40,6 +40,25 @@ class FwscLayoutTest {
     }
 
     @Test
+    fun boardRefusalBlocksUnrecognisedPackageLayout() {
+        val bytes = javaClass.classLoader!!.getResourceAsStream("FM-1_015.fwsc")!!.readBytes()
+        val image = FwscLayout.resolveLogicalImage(bytes).image
+        val damaged = image.copyOf(image.size / 2)
+        val error = FwscLayout.boardRefusal("FM-1", damaged)
+        assertNotNull(error)
+        assertTrue(error is FM1UpdateError.WrongPackageBoard)
+    }
+
+    @Test
+    fun boardRefusalBlocksUnrecognisedDeviceModel() {
+        val bytes = javaClass.classLoader!!.getResourceAsStream("FM-1_015.fwsc")!!.readBytes()
+        val image = FwscLayout.resolveLogicalImage(bytes).image
+        val error = FwscLayout.boardRefusal("UNKNOWN-KEYBOARD", image)
+        assertNotNull(error)
+        assertTrue(error!!.message!!.contains("not recognised"))
+    }
+
+    @Test
     fun sloopProUsesSmkLayout() {
         val bytes = javaClass.classLoader!!.getResourceAsStream("sloop-pro-2.8.4.fwsc")!!.readBytes()
         val resolved = FwscLayout.resolveLogicalImage(bytes)

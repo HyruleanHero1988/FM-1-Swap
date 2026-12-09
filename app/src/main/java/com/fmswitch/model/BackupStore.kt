@@ -82,7 +82,9 @@ class BackupStore(private val context: Context) {
         }
         if (archive != null) {
             archiveName = "archive.json"
-            File(folder, archiveName).writeText(archive.toJson())
+            val archiveJson = archive.toJson()
+            EditorArchive.parse(archiveJson)
+            File(folder, archiveName).writeText(archiveJson)
         }
         if (firmware != null && firmwareBytes != null) {
             firmwareName = firmware.fileName

@@ -113,7 +113,15 @@ object FwscLayout {
     }
 
     fun boardRefusal(deviceModel: String, image: ByteArray): FM1UpdateError? {
-        val board = packageBoard(image) ?: return null
+        val board = packageBoard(image) ?: return FM1UpdateError.WrongPackageBoard(
+            "This package's flash layout could not be verified as safe for the FM-1 or SMK-37.",
+        )
+        when (DeviceFamily.deviceFamilyFor(deviceModel)) {
+            DeviceFamilyKind.UNKNOWN -> return FM1UpdateError.WrongPackageBoard(
+                "This device's model ($deviceModel) is not recognised, so this package will not be installed.",
+            )
+            DeviceFamilyKind.FM1, DeviceFamilyKind.SMK37 -> Unit
+        }
         val deviceIsSmk = DeviceFamily.isSmkFamily(deviceModel)
         val deviceIsFm1 = DeviceFamily.isFm1Model(deviceModel)
         return when {

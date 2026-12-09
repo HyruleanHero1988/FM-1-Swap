@@ -720,26 +720,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         FlashBackupGate.identityRefusal(current)?.let { throw it }
+        val device = requireNotNull(current)
         job = job?.copy(phase = FlashPhase.BackingUp(0, 1))
         val snapshot: BaudGirlSnapshot?
         val archive: EditorArchive?
-        if (DeviceFamily.deviceFamilyFor(current) == DeviceFamilyKind.SMK37) {
+        if (DeviceFamily.deviceFamilyFor(device) == DeviceFamilyKind.SMK37) {
             appendLog("SMK-37: this app does not back up presets before a flash yet. Save anything you need in the firmware's own editor.")
             snapshot = null
             archive = null
-        } else if (current.supportsBaudGirlBackup) {
-            appendLog("Backing up 128 presets and 16 patterns from ${current.text}.")
-            snapshot = dumpBaudGirl(current)
+        } else if (device.supportsBaudGirlBackup) {
+            appendLog("Backing up 128 presets and 16 patterns from ${device.text}.")
+            snapshot = dumpBaudGirl(device)
             archive = null
-        } else if (current.mightHaveEditorBackup) {
+        } else if (device.mightHaveEditorBackup) {
             snapshot = null
-            archive = dumpEditor(current.text)
+            archive = dumpEditor(device.text)
         } else {
             snapshot = null
             archive = null
-            appendLog("${current.text} has nothing this app can save from it. Keeping a firmware copy if this phone has one.")
+            appendLog("${device.text} has nothing this app can save from it. Keeping a firmware copy if this phone has one.")
         }
-        val firmware = library.items.firstOrNull { it.product == current.text }
+        val firmware = library.items.firstOrNull { it.product == device.text }
         val bytes = firmware?.let { item ->
             withContext(Dispatchers.IO) { runCatching { library.file(item).readBytes() }.getOrNull() }
         }
@@ -753,7 +754,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (running != null) job = running.copy(fromLabels = withDeviceFirmwareName(running.fromLabels, name))
         }
         lastBackup = withContext(Dispatchers.IO) {
-            backups.save(current.text, snapshot, firmware, bytes, archive)
+            backups.save(device.text, snapshot, firmware, bytes, archive)
         }
         backupTick++
         val saved = lastBackup!!

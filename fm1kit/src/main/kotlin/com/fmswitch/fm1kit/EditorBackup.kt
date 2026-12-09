@@ -96,7 +96,8 @@ class EditorLibrarian(
         identityText: String,
         progress: (Int, Int) -> Unit = { _, _ -> },
     ): EditorArchive? {
-        val found = survey(connection) ?: return null
+        val expectsEditor = FM1Identity.parse(identityText)?.mightHaveEditorBackup == true
+        val found = survey(connection, strictProbe = expectsEditor) ?: return null
         val objects = ArrayList<EditorObject>(found.meta.size)
         val total = found.meta.sumOf { it.length }.coerceAtLeast(1)
         var done = 0
@@ -176,17 +177,29 @@ class EditorLibrarian(
         progress(total, total)
     }
 
-    private suspend fun survey(connection: MidiConnection): Survey? {
-        val info = readInfo(connection, required = false) ?: return null
+    private suspend fun survey(connection: MidiConnection, strictProbe: Boolean = false): Survey? {
+        val info = readInfo(connection, required = strictProbe) ?: return null
         val hint = sniffEditorBackup(info.trailer)
         if (hint != EditorBackupKind.SLOOP) {
-            val listed = listFelucca(connection)
+            val listed = listFelucca(connection, strictProbe && hint == EditorBackupKind.FELUCCA)
             if (listed != null) return Survey(EditorBackupKind.FELUCCA, info, listed)
-            if (hint == EditorBackupKind.FELUCCA) return null
+            if (hint == EditorBackupKind.FELUCCA) {
+                if (strictProbe) {
+                    throw FM1UpdateError.BackupFailed(
+                        "the FM-1 looks like Felucca but did not list its editor backup; stop playback and try again",
+                    )
+                }
+                return null
+            }
         }
         if (hint != EditorBackupKind.FELUCCA) {
-            val listed = listSloop(connection)
+            val listed = listSloop(connection, strictProbe && hint == EditorBackupKind.SLOOP)
             if (listed != null) return Survey(EditorBackupKind.SLOOP, info, listed)
+            if (hint == EditorBackupKind.SLOOP && strictProbe) {
+                throw FM1UpdateError.BackupFailed(
+                    "the FM-1 looks like SLOOP but did not list its editor backup; stop playback and try again",
+                )
+            }
         }
         return null
     }
@@ -215,13 +228,23 @@ class EditorLibrarian(
         }
     }
 
-    private suspend fun listFelucca(connection: MidiConnection): List<ObjectMeta>? {
-        val body = request(connection, CMD_FELUCCA_LIST, ByteArray(0), listTimeoutMs, attempts = 1) ?: return null
+    private suspend fun listFelucca(connection: MidiConnection, strictProbe: Boolean = false): List<ObjectMeta>? {
+        val body = request(connection, CMD_FELUCCA_LIST, ByteArray(0), listTimeoutMs, attempts = 1)
+            ?: return if (strictProbe) {
+                throw FM1UpdateError.BackupFailed("the FM-1 did not answer when asked for a Felucca backup list")
+            } else {
+                null
+            }
         return parseFeluccaList(body)
     }
 
-    private suspend fun listSloop(connection: MidiConnection): List<ObjectMeta>? {
-        val body = request(connection, CMD_SLOOP_LIST, ByteArray(0), listTimeoutMs, attempts = 1) ?: return null
+    private suspend fun listSloop(connection: MidiConnection, strictProbe: Boolean = false): List<ObjectMeta>? {
+        val body = request(connection, CMD_SLOOP_LIST, ByteArray(0), listTimeoutMs, attempts = 1)
+            ?: return if (strictProbe) {
+                throw FM1UpdateError.BackupFailed("the FM-1 did not answer when asked for a SLOOP backup list")
+            } else {
+                null
+            }
         return parseSloopList(body)
     }
 

@@ -156,6 +156,18 @@ class EditorLibrarianTest {
     }
 
     @Test
+    fun feluccaFamilyTimeoutFailsClosedBeforeFlash() = runBlocking {
+        val device = MemoryEditorDevice.silent()
+        try {
+            fast.capture(device, "FM-1_916")
+            throw AssertionError("expected BackupFailed")
+        } catch (error: FM1UpdateError.BackupFailed) {
+            assertTrue(error.message!!.contains("didn't answer"))
+        }
+        device.close()
+    }
+
+    @Test
     fun feluccaUiStateIsNotASloopBackup() = runBlocking {
         val device = MemoryEditorDevice.feluccaUiOnly()
         assertNull(fast.detect(device))

@@ -330,12 +330,13 @@ class FM1Updater(
             } catch (_: Exception) {
                 return null
             }
-            val deadline = System.nanoTime() + timing.handshakeWaitMs * 1_000_000L
-            while (System.nanoTime() < deadline) {
-                val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)
-                val reply = connection.receive(remaining) ?: break
-                FM1Identity.fromHandshakeReply(reply)?.let { return it }
-            }
+            connection.receiveMatching(
+                timeoutMs = timing.handshakeWaitMs,
+                whileOpen = { true },
+                onSingleReceiveTimeout = MidiReceiveTimeoutBehavior.BREAK,
+            ) { reply ->
+                FM1Identity.fromHandshakeReply(reply)
+            }?.let { return it }
         }
         return null
     }
@@ -347,14 +348,14 @@ class FM1Updater(
         } catch (_: Exception) {
             return null
         }
-        val deadline = System.nanoTime() + timing.commandReplyWaitMs * 1_000_000L
-        while (System.nanoTime() < deadline) {
-            val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)
-            val reply = connection.receive(remaining) ?: break
-            val parsed = FM1Message.parseCommand(reply) ?: continue
-            if (parsed.first == command) return parsed.second
+        return connection.receiveMatching(
+            timeoutMs = timing.commandReplyWaitMs,
+            whileOpen = { true },
+            onSingleReceiveTimeout = MidiReceiveTimeoutBehavior.BREAK,
+        ) { reply ->
+            val parsed = FM1Message.parseCommand(reply) ?: return@receiveMatching null
+            if (parsed.first == command) parsed.second else null
         }
-        return null
     }
 
     private suspend fun capabilityOf(device: FoundDevice): FM1Capability? {
@@ -427,21 +428,20 @@ class FM1Updater(
         } catch (_: Exception) {
             throw FM1UpdateError.VoiceRestoreStalled(bytesWritten)
         }
-        val deadline = System.nanoTime() + timing.voiceReplyWaitMs * 1_000_000L
-        while (System.nanoTime() < deadline && !connection.isLost) {
-            val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)
-            val reply = connection.receive(remaining) ?: continue
-            val parsed = FM1Message.parseCommand(reply) ?: continue
-            if (parsed.first != FM1Message.ACKNOWLEDGEMENT_COMMAND) continue
-            if (!parsed.second.contentEquals(byteArrayOf(0))) {
-                throw FM1UpdateError.VoiceRestoreRefused(
-                    if (parsed.second.size == 1) parsed.second[0].toUInt8() else -1,
-                    bytesWritten,
-                )
-            }
-            return
+        val ackBody = connection.receiveMatching(
+            timeoutMs = timing.voiceReplyWaitMs,
+            whileOpen = { !connection.isLost },
+        ) { reply ->
+            val parsed = FM1Message.parseCommand(reply) ?: return@receiveMatching null
+            if (parsed.first != FM1Message.ACKNOWLEDGEMENT_COMMAND) return@receiveMatching null
+            parsed.second
+        } ?: throw FM1UpdateError.VoiceRestoreStalled(bytesWritten)
+        if (!ackBody.contentEquals(byteArrayOf(0))) {
+            throw FM1UpdateError.VoiceRestoreRefused(
+                if (ackBody.size == 1) ackBody[0].toUInt8() else -1,
+                bytesWritten,
+            )
         }
-        throw FM1UpdateError.VoiceRestoreStalled(bytesWritten)
     }
 
     private suspend fun pause(ms: Long) {

@@ -336,27 +336,23 @@ class EditorLibrarian(
         args: ByteArray,
         timeoutMs: Long,
         attempts: Int,
-    ): ByteArray? {
-        repeat(attempts) {
-            coroutineContext.ensureActive()
-            if (connection.isLost) throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
-            connection.drain()
-            try {
-                connection.send(frame(cmd, args))
-            } catch (_: Exception) {
-                throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
-            }
-            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-            while (System.nanoTime() < deadline) {
+    ): ByteArray? =
+        connection.transactSysex(
+            timeoutMs = timeoutMs,
+            attempts = attempts,
+            beforeAttempt = {
                 coroutineContext.ensureActive()
-                val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)
-                val sysex = connection.receive(remaining) ?: continue
-                val body = unframe(sysex, cmd) ?: continue
-                return body
-            }
-        }
-        return null
-    }
+                if (connection.isLost) throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
+            },
+            send = {
+                try {
+                    connection.send(frame(cmd, args))
+                } catch (_: Exception) {
+                    throw FM1UpdateError.BackupFailed("the FM-1 disconnected during the backup")
+                }
+            },
+            parse = { sysex -> unframe(sysex, cmd) },
+        )
 
     companion object {
         const val CHUNK = 256

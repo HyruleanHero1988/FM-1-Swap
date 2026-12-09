@@ -1,8 +1,8 @@
 package com.fmswitch.update
 
-import java.io.ByteArrayOutputStream
+import com.fmswitch.net.openHttpGet
+import com.fmswitch.net.readHttpBodyCapped
 import java.io.FileNotFoundException
-import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import kotlinx.serialization.json.Json
@@ -135,16 +135,12 @@ fun fetchUpdateBytes(url: String, maxBytes: Int): ByteArray {
     var current = url
     repeat(REDIRECT_LIMIT) {
         if (!trustedUpdateUrl(current)) throw UpdateDownloadException(UPDATE_DOWNLOAD_FAILED)
-        val connection = (URL(current).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 20_000
-            readTimeout = 60_000
-            instanceFollowRedirects = false
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", "FM-1-Swap/0.6.6")
-            if (current.contains("api.github.com")) {
-                setRequestProperty("Accept", "application/vnd.github+json")
-            }
-        }
+        val connection = openHttpGet(
+            url = current,
+            userAgent = "FM-1-Swap/0.6.6",
+            followRedirects = false,
+            attachGithubToken = false,
+        )
         try {
             val code = try {
                 connection.responseCode
@@ -158,30 +154,16 @@ fun fetchUpdateBytes(url: String, maxBytes: Int): ByteArray {
                 return@repeat
             }
             if (code !in 200..299) throw UpdateDownloadException(UPDATE_DOWNLOAD_FAILED)
-            return readCapped(connection, maxBytes)
+            return try {
+                readHttpBodyCapped(connection, maxBytes)
+            } catch (_: IllegalStateException) {
+                throw UpdateDownloadException(UPDATE_DOWNLOAD_FAILED)
+            }
         } finally {
             connection.disconnect()
         }
     }
     throw UpdateDownloadException(UPDATE_DOWNLOAD_FAILED)
-}
-
-private fun readCapped(connection: HttpURLConnection, maxBytes: Int): ByteArray {
-    val advertised = connection.contentLengthLong
-    if (advertised > maxBytes) throw UpdateDownloadException(UPDATE_DOWNLOAD_FAILED)
-    connection.inputStream.use { input ->
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > maxBytes) throw UpdateDownloadException(UPDATE_DOWNLOAD_FAILED)
-            out.write(buffer, 0, read)
-        }
-        return out.toByteArray()
-    }
 }
 
 class UpdateDownloadException(message: String) : Exception(message)
